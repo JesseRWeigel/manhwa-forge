@@ -1,5 +1,8 @@
 """Offline checks for chapter export with deterministic, tiny panel images."""
 
+from pathlib import Path
+
+import pytest
 from PIL import Image
 
 from manhwa_forge.layout import PAGE_BG, compose_webtoon
@@ -73,3 +76,24 @@ def test_webtoon_releases_decoded_panels_before_opening_next(tmp_path, monkeypat
     assert_closed(resized)
     with Image.open(result) as chapter:
         assert chapter.size == (4, 15)
+
+
+def test_webtoon_failed_encode_does_not_replace_existing_chapter(tmp_path, monkeypatch):
+    panel = tmp_path / "panel.png"
+    output = tmp_path / "chapter.png"
+    Image.new("RGB", (8, 4), (255, 0, 0)).save(panel)
+    compose_webtoon([panel], output)
+    previous = output.read_bytes()
+    failed_output = tmp_path / "new_chapter.png"
+
+    def fail_after_start(_canvas, path, **_kwargs):
+        Path(path).write_bytes(b"partial image")
+        raise OSError("fictional interrupted encode")
+
+    monkeypatch.setattr(Image.Image, "save", fail_after_start)
+    for target in (output, failed_output):
+        with pytest.raises(OSError, match="interrupted encode"):
+            compose_webtoon([panel], target)
+    assert output.read_bytes() == previous
+    assert not failed_output.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["chapter.png", "panel.png"]

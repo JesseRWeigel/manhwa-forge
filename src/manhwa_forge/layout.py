@@ -12,6 +12,7 @@ read in 2026.
 from __future__ import annotations
 from contextlib import closing
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from PIL import Image, ImageDraw, ImageFont
 
 GUTTER_PX = 40
@@ -60,9 +61,24 @@ def compose_webtoon(
                     canvas.paste(panel, (0, y))
             y += target_h + gutter
 
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        canvas.save(out_path, optimize=True)
+        _save_chapter(canvas, out_path)
     return out_path
+
+
+def _save_chapter(canvas: Image.Image, out_path: Path) -> None:
+    """Replace the published chapter only after encoding has finished."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # Same directory makes the replacement atomic on the target filesystem.
+    # Close the handle first so Pillow and Windows can reopen the staging file.
+    with NamedTemporaryFile(
+        dir=out_path.parent, prefix=".chapter-", suffix=out_path.suffix, delete=False
+    ) as temporary:
+        staged = Path(temporary.name)
+    try:
+        canvas.save(staged, optimize=True)
+        staged.replace(out_path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def _draw_title(canvas: Image.Image, title: str, width: int, height: int) -> None:
