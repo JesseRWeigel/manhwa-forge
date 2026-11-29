@@ -78,20 +78,42 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
 
 
 @cli.command()
-@click.argument("panels", nargs=-1, required=True,
+@click.argument("panels", nargs=-1,
                 type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--script", "script_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Read order and title from script.json beside the panels directory.")
 @click.option("--out", "output", required=True, type=click.Path(dir_okay=False, path_type=Path),
               help="Destination chapter PNG.")
 @click.option("--title", default=None, help="Optional chapter title banner.")
-def compose(panels: tuple[Path, ...], output: Path, title: str | None) -> None:
+def compose(panels: tuple[Path, ...], output: Path, title: str | None, script_path: Path | None) -> None:
     """Build a webtoon PNG from saved panels in the order given. No model needed."""
     from PIL import Image
 
     from .layout import compose_webtoon
+    from .models import ChapterScript
 
+    if bool(panels) == (script_path is not None):
+        raise click.UsageError("Provide either --script or panel paths, not both")
     if output.suffix.lower() != ".png":
         raise click.BadParameter("Destination must end in .png", param_hint="--out")
     try:
+        if script_path is not None:
+            script = ChapterScript.model_validate_json(script_path.read_text(encoding="utf-8"))
+            indices = [beat.idx for beat in script.panels]
+            if not indices:
+                raise click.ClickException("Script must contain at least one panel")
+            seen: set[int] = set()
+            for idx in indices:
+                if idx in seen:
+                    raise click.ClickException(f"Duplicate panel index: {idx}")
+                seen.add(idx)
+            panel_dir = script_path.parent / "panels"
+            panels = tuple(panel_dir / f"panel_{idx:02d}.png" for idx in indices)
+            for idx, panel in zip(indices, panels):
+                if not panel.is_file():
+                    raise click.ClickException(f"Missing saved panel {idx}: {panel}")
+            if title is None:
+                title = script.title
         destination = output.resolve()
         if any(panel.resolve() == destination for panel in panels):
             raise click.ClickException("Output must not be one of the input panels")

@@ -179,6 +179,15 @@ manhwa-forge compose --out chapters/ramen-shop/reordered.png --title "Ramen Shop
   chapters/ramen-shop/panels/panel_00.png chapters/ramen-shop/panels/panel_01.png
 ```
 
+For a complete generated chapter, pass its saved script instead of listing files.
+This uses the script's order and title, looks for the adjacent `panels/` folder,
+and ignores leftover panels from earlier renders. A missing panel stops the
+export without replacing an existing output.
+
+```bash
+manhwa-forge compose --script chapters/ramen-shop/script.json --out chapters/ramen-shop/recovered.png
+```
+
 ### Health check
 ```bash
 manhwa-forge health
