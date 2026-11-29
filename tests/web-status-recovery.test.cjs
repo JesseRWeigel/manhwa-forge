@@ -24,6 +24,9 @@ async function launch(status, nextStartError) {
   }
   let stream;
   let starts = 0;
+  let lookups = 0;
+  const waits = [];
+  let release;
   class FakeEventSource {
     static CLOSED = 2;
     constructor() { stream = this; this.listeners = {}; this.readyState = 1; }
@@ -35,6 +38,7 @@ async function launch(status, nextStartError) {
     EventSource: FakeEventSource,
     sessionStorage: {setItem: (key, value) => saved.set(key, value)},
     AbortSignal,
+    setTimeout(fn, ms) { waits.push(ms); release = fn; },
     fetch: async url => {
       requests.push(url);
       if (url === "/api/generate") {
@@ -43,12 +47,17 @@ async function launch(status, nextStartError) {
         }
         return {ok: true, json: async () => ({job_id: "d9c1f2409aa2"})};
       }
-      if (status === "unreachable") throw new Error("offline");
-      return {ok: true, json: async () => ({status})};
+      const value = Array.isArray(status) ? status[Math.min(lookups++, status.length - 1)] : status;
+      if (value === "unreachable") throw new Error("offline");
+      return {ok: value !== "missing", status: value === "missing" ? 404 : 200, json: async () => ({status: value})};
     },
   });
   await element("f").listeners.submit({preventDefault() {}});
-  return {element, stream, requests, saved};
+  return {element, stream, requests, saved, waits, advance: async () => {
+    assert.equal(typeof release, "function");
+    const ready = release; release = undefined; ready();
+    await new Promise(setImmediate);
+  }};
 }
 
 test("a closed stream recovers a chapter already marked done", async () => {
@@ -133,10 +142,44 @@ test("expired progress recovers a completed chapter without another render", asy
   assert.equal(element("go").disabled, false);
 });
 
-test("expired progress does not label a still-running job as failed", async () => {
-  const {element, stream, requests} = await launch("running");
-  await stream.listeners["progress-expired"]?.({});
-  assert.deepEqual(requests, ["/api/generate", "/api/jobs/d9c1f2409aa2"]);
+test("expired progress keeps following a running render, even across a short network failure", async () => {
+  const {element, stream, requests, waits, advance} = await launch(["running", "unreachable", "done"]);
+  const recovery = stream.listeners["progress-expired"]?.({});
+  await new Promise(setImmediate);
+  assert.equal(element("go").disabled, true);
+  assert.equal(element("finalBox").classList.contains("active"), false);
+  assert.match(element("statusPill").textContent, /checking/i);
+  await stream.listeners.error({});
+  await element("f").listeners.submit({preventDefault() {}});
+  await advance(); await advance(); await recovery;
+  assert.deepEqual(waits, [5000, 5000]);
+  assert.deepEqual(requests, ["/api/generate", ...Array(3).fill("/api/jobs/d9c1f2409aa2")]);
+  assert.equal(element("statusPill").textContent, "done");
+  assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+  assert.equal(element("go").disabled, false);
+});
+
+test("status checks stop when a previously running render is interrupted", async () => {
+  const {element, stream, requests, waits, advance} = await launch(["pending", "interrupted"]);
+  stream.close();
+  const recovery = stream.listeners.error({});
+  await new Promise(setImmediate);
+  await advance(); await recovery;
+  assert.deepEqual(waits, [5000]);
+  assert.equal(requests.length, 3);
+  assert.match(element("errBox").textContent, /interrupted/i);
+  assert.equal(element("finalBox").classList.contains("active"), false);
+  assert.equal(element("go").disabled, false);
+});
+
+test("a running render that outlasts recovery stays uncertain and stops polling", async () => {
+  const {element, stream, requests, waits, advance} = await launch("running");
+  const recovery = stream.listeners["progress-expired"]?.({});
+  await new Promise(setImmediate);
+  for (let i = 0; i < 120; ++i) await advance();
+  await recovery;
+  assert.equal(waits.length, 120);
+  assert.equal(requests.length, 122);
   assert.equal(element("statusPill").textContent, "disconnected");
   assert.match(element("errBox").textContent, /may still be running/i);
   assert.equal(element("go").disabled, false);

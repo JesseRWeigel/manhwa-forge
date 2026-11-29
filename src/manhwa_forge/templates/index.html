@@ -83,6 +83,8 @@ function makeSlot(i) {
   lbl.textContent = "#" + String(i).padStart(2, "0"); s.appendChild(lbl); return s;
 }
 
+const recoveryIntervalMs = 5000;
+const maxRecoveryRetries = 120;
 const lastJobKey = "manhwa-forge:last-job";
 const isJobId = (id) => typeof id === "string" && /^[a-f0-9]{12}$/.test(id);
 function restoreJobId() {
@@ -174,18 +176,31 @@ function watchJob(jobId) {
     if (terminal) return;
     terminal = true; es.close();
     try {
-      const status = await jobStatus(jobId);
-      if (status === "done") {
-        showDone(chapterUrl(jobId));
-        return;
+      let knownActive = false;
+      // Lost replay history need not mean a lost render. Keep the UI attached
+      // to the saved job without starting another worker.
+      for (let attempt = 0; attempt <= maxRecoveryRetries; ++attempt) {
+        let status;
+        try { status = await jobStatus(jobId); } catch (_) {
+          // A failed lookup is not evidence that the worker stopped.
+        }
+        if (status === "done") {
+          showDone(chapterUrl(jobId));
+          return;
+        }
+        if (status === "interrupted" || status === "error") {
+          showFailedJob(status);
+          return;
+        }
+        if (status === "missing") {
+          forgetJob(jobId);
+          break;
+        }
+        if (status === "pending" || status === "running") knownActive = true;
+        if (!knownActive || attempt === maxRecoveryRetries) break;
+        pill.textContent = "checking render…";
+        await new Promise(resolve => setTimeout(resolve, recoveryIntervalMs));
       }
-      if (status === "interrupted" || status === "error") {
-        showFailedJob(status);
-        return;
-      }
-      if (status === "missing") forgetJob(jobId);
-    } catch (_) {
-      // A failed lookup is not evidence that the worker stopped.
     } finally {
       go.disabled = false;
     }
@@ -204,7 +219,7 @@ function watchJob(jobId) {
       }
     }
     // Let EventSource handle temporary reconnects. A permanently closed stream
-    // may have missed the last event, so check the persisted state once.
+    // may have missed the last event, so fall back to the persisted state.
     if (es.readyState !== EventSource.CLOSED) return;
     await recoverStatus();
   });
