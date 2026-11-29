@@ -169,6 +169,16 @@ manhwa-forge render-script \
   --out chapters/ramen-shop-v2/
 ```
 
+### Reassemble saved panels without a model
+Pass the panel files in reading order to make a new vertical chapter PNG.
+This is useful after editing a panel or changing the order. It does not start
+either model server or regenerate any art.
+
+```bash
+manhwa-forge compose --out chapters/ramen-shop/reordered.png --title "Ramen Shop" \
+  chapters/ramen-shop/panels/panel_00.png chapters/ramen-shop/panels/panel_01.png
+```
+
 ### Health check
 ```bash
 manhwa-forge health
