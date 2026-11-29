@@ -41,3 +41,55 @@ def test_compose_reports_bad_input_and_preserves_existing_export(tmp_path):
     assert result.exit_code == 1
     assert "Could not compose chapter" in result.output
     assert output.read_bytes() == previous
+
+
+def _save_script_export_fixture(tmp_path, indices):
+    import json
+
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps({
+        "title": "Saved chapter", "synopsis": "", "style": "",
+        "panels": [{"idx": idx, "description": ""} for idx in indices],
+    }), encoding="utf-8")
+    panel_dir = tmp_path / "panels"
+    panel_dir.mkdir()
+    Image.new("RGB", (80, 10), "red").save(panel_dir / "panel_11.png")
+    Image.new("RGB", (80, 10), "blue").save(panel_dir / "panel_02.png")
+    Image.new("RGB", (80, 10), "green").save(panel_dir / "panel_99.png")
+    return script
+
+
+def test_compose_script_uses_saved_order_and_title_but_ignores_stale_panels(tmp_path):
+    script = _save_script_export_fixture(tmp_path, [11, 2])
+    output = tmp_path / "export.png"
+    result = CliRunner().invoke(cli, ["compose", "--script", str(script), "--out", str(output)])
+    assert result.exit_code == 0, result.output
+    with Image.open(output) as chapter:
+        assert chapter.size == (80, 140 + 20 + 3 * GUTTER_PX)
+        assert chapter.getpixel((0, 140 + GUTTER_PX)) == (255, 0, 0)
+        assert chapter.getpixel((0, 150 + 2 * GUTTER_PX)) == (0, 0, 255)
+
+
+def test_compose_script_missing_panel_does_not_replace_previous_export(tmp_path):
+    script = _save_script_export_fixture(tmp_path, [11, 5])
+    output = tmp_path / "export.png"
+    Image.new("RGB", (8, 4)).save(output)
+    previous = output.read_bytes()
+    result = CliRunner().invoke(cli, ["compose", "--script", str(script), "--out", str(output)])
+    assert result.exit_code == 1, result.output
+    assert "Missing saved panel 5" in result.output
+    assert output.read_bytes() == previous
+
+
+def test_compose_script_rejects_duplicate_indices_and_ambiguous_inputs(tmp_path):
+    script = _save_script_export_fixture(tmp_path, [2, 2])
+    output = tmp_path / "export.png"
+    runner = CliRunner()
+    args = ["compose", "--script", str(script), "--out", str(output)]
+    duplicate = runner.invoke(cli, args)
+    assert duplicate.exit_code == 1, duplicate.output
+    assert "Duplicate panel index: 2" in duplicate.output
+    ambiguous = runner.invoke(cli, [*args, str(tmp_path / "panels" / "panel_02.png")])
+    assert ambiguous.exit_code == 2, ambiguous.output
+    assert "either --script or panel paths" in ambiguous.output
+    assert not output.exists()
