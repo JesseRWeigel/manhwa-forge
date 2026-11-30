@@ -53,3 +53,40 @@ def test_empty_provider_reply_does_not_save_an_invalid_script(tmp_path, monkeypa
     assert not (tmp_path / "script.json").exists()
     assert not (tmp_path / "chapter.png").exists()
     assert not (tmp_path / "manifest.json").exists()
+
+
+def test_story_keeps_panels_within_the_prompt_allowance():
+    client = FakeStoryClient({
+        "title": "Fixture", "synopsis": "A story.",
+        "panels": [{"description": str(index)} for index in range(8)],
+    })
+
+    script = generate_script("fixture", n_panels=6, client=client)
+    assert len(script.panels) == 8
+
+
+def test_oversized_story_stops_before_any_image_render_or_artifact_change(tmp_path, monkeypatch):
+    from manhwa_forge import pipeline
+
+    monkeypatch.setattr(pipeline, "wait_for_server", lambda *args, **kwargs: True)
+
+    class RendererMustNotBeCalled:
+        def generate_to_file(self, *args, **kwargs):
+            pytest.fail("An oversized script should not reach the renderer")
+
+    path = tmp_path / "script.json"
+    path.write_text("previous script", encoding="utf-8")
+    client = FakeStoryClient({
+        "title": "Fixture", "synopsis": "A story.",
+        "panels": [{"description": str(index)} for index in range(9)],
+    })
+
+    with pytest.raises(ValueError, match="returned 9 panels; requested 6, maximum 8"):
+        pipeline.generate_chapter(
+            "fixture", tmp_path, n_panels=6, llm=client,
+            ernie=RendererMustNotBeCalled(), verbose=False,
+        )
+
+    assert path.read_text(encoding="utf-8") == "previous script"
+    assert not (tmp_path / "chapter.png").exists()
+    assert not list((tmp_path / "panels").iterdir())

@@ -85,11 +85,14 @@ Return ONLY valid JSON matching this schema — no preamble, no markdown fences:
 """
 
 
+PANEL_COUNT_ALLOWANCE = 2
+
+
 def _user_prompt(idea: str, n_panels: int, style_hint: str | None) -> str:
     style_line = f"\nStyle preference: {style_hint}" if style_hint else ""
     return (
         f"Story idea: {idea}\n"
-        f"Target panel count: {n_panels} (allow +/- 2 for narrative breathing room){style_line}\n\n"
+        f"Target panel count: {n_panels} (allow +/- {PANEL_COUNT_ALLOWANCE} for narrative breathing room){style_line}\n\n"
         f"First write the character sheets, then write the {n_panels} panels following the "
         f"4-beat arc (setup / inciting incident / rising action / climax + hook). "
         f"Return the full chapter JSON now — no preamble, no fences."
@@ -227,6 +230,12 @@ def generate_script(
     panel_data = data.get("panels")
     if not isinstance(panel_data, list) or not panel_data:
         raise ValueError("Story provider returned no usable panel list (expected a non-empty list)")
+    maximum = n_panels + PANEL_COUNT_ALLOWANCE
+    if len(panel_data) > maximum:
+        raise ValueError(
+            f"Story provider returned {len(panel_data)} panels; requested {n_panels}, "
+            f"maximum {maximum}. No images were rendered."
+        )
     # coerce panel indices in case the LLM mis-numbered
     panels = [PanelBeat(**{**p, "idx": i}) for i, p in enumerate(panel_data)]
     from .models import CharacterSheet
