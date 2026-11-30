@@ -31,7 +31,8 @@ def generate(idea: str, panels: int, style: str | None, out_dir: Path, seed: int
 
 
 @cli.command()
-@click.option("--script", "script_path", required=True, type=click.Path(exists=True, path_type=Path),
+@click.option("--script", "script_path", required=True,
+              type=click.Path(exists=True, dir_okay=False, path_type=Path),
               help="Existing script.json (skip the LLM step).")
 @click.option("--out", "out_dir", default="outputs/latest", show_default=True,
               type=click.Path(path_type=Path), help="Output directory.")
@@ -42,8 +43,17 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
     from .prompts import build_panel_prompt, size_for_framing
     from .layout import compose_webtoon
     import time
+    from pydantic import ValidationError
 
-    script = ChapterScript.model_validate_json(script_path.read_text(encoding="utf-8"))
+    try:
+        script = ChapterScript.model_validate_json(script_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as error:
+        raise click.ClickException(f"Could not read saved script {script_path}: {error}") from error
+    except ValidationError as error:
+        first = error.errors(include_input=False, include_url=False)[0]
+        field = ".".join(str(part) for part in first["loc"])
+        detail = f"{field}: {first['msg']}" if field else first["msg"]
+        raise click.ClickException(f"Could not read saved script {script_path}: {detail}") from error
     if not script.panels:
         raise click.ClickException("Script must contain at least one panel")
     seen_indices: set[int] = set()
