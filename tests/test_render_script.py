@@ -54,3 +54,39 @@ def test_unique_saved_panel_ids_keep_their_filenames_and_seeds(tmp_path, monkeyp
     assert result.exit_code == 0, result.output
     assert rendered == [("panel_04.png", 46), ("panel_07.png", 49)]
     assert (out / "chapter.png").is_file()
+
+
+@pytest.mark.parametrize("payload", [
+    b'{"title": "truncated"',
+    b'{"title": "A chapter without the required fields"}',
+    b'\xff\xff',
+])
+def test_unreadable_saved_script_reports_file_and_does_not_render(tmp_path, monkeypatch, payload):
+    script = tmp_path / "broken.json"
+    script.write_bytes(payload)
+    out = tmp_path / "saved"
+    out.mkdir()
+    previous = out / "chapter.png"
+    Image.new("RGB", (8, 4), "blue").save(previous)
+    original = previous.read_bytes()
+
+    def unavailable():
+        pytest.fail("Invalid script must not initialize the renderer")
+
+    monkeypatch.setattr(cli, "ErnieClient", unavailable)
+    result = CliRunner().invoke(cli.cli, ["render-script", "--script", str(script), "--out", str(out)])
+
+    assert result.exit_code == 1
+    assert "Could not read saved script" in result.output
+    assert script.name in result.output
+    assert previous.read_bytes() == original
+    assert not (out / "panels").exists()
+
+
+def test_render_script_rejects_a_directory_as_script(tmp_path):
+    out = tmp_path / "saved"
+    result = CliRunner().invoke(cli.cli, ["render-script", "--script", str(tmp_path), "--out", str(out)])
+
+    assert result.exit_code == 2
+    assert "is a directory" in result.output
+    assert not out.exists()
