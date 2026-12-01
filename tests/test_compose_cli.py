@@ -93,3 +93,27 @@ def test_compose_script_rejects_duplicate_indices_and_ambiguous_inputs(tmp_path)
     assert ambiguous.exit_code == 2, ambiguous.output
     assert "either --script or panel paths" in ambiguous.output
     assert not output.exists()
+
+
+def test_compose_blends_transparent_panels_over_the_page(tmp_path):
+    rgba = tmp_path / "rgba.png"
+    palette = tmp_path / "palette.png"
+    output = tmp_path / "chapter.png"
+    # A nonzero hidden RGB value should not bleed through a transparent pixel.
+    with Image.new("RGBA", (4, 2), (255, 0, 0, 128)) as panel:
+        panel.save(rgba)
+    with Image.new("P", (8, 4)) as panel:
+        panel.putpalette([0, 0, 255, 0, 255, 0] + [0] * (256 * 3 - 6))
+        panel.putpixel((1, 0), 1)
+        panel.save(palette, transparency=0)
+
+    result = CliRunner().invoke(
+        cli, ["compose", "--out", str(output), str(rgba), str(palette)]
+    )
+
+    assert result.exit_code == 0, result.output
+    with Image.open(output) as chapter:
+        assert chapter.mode == "RGB"
+        assert chapter.getpixel((0, GUTTER_PX)) == (252, 123, 122)
+        assert chapter.getpixel((0, 2 * GUTTER_PX + 4)) == (248, 247, 244)
+        assert chapter.getpixel((1, 2 * GUTTER_PX + 4)) == (0, 255, 0)

@@ -53,16 +53,28 @@ def compose_webtoon(
 
         y = title_h + gutter
         for path, target_h in zip(panel_paths, heights):
-            with closing(Image.open(path)) as source, closing(source.convert("RGB")) as panel:
-                if panel.width != target_w:
-                    with closing(panel.resize((target_w, target_h), Image.LANCZOS)) as resized:
-                        canvas.paste(resized, (0, y))
-                else:
-                    canvas.paste(panel, (0, y))
+            with closing(Image.open(path)) as source:
+                # PNGs may store alpha in a channel or as a transparent
+                # palette/color entry. Preserve it through resizing.
+                has_alpha = "A" in source.getbands() or "transparency" in source.info
+                with closing(source.convert("RGBA" if has_alpha else "RGB")) as panel:
+                    if panel.width != target_w:
+                        with closing(panel.resize((target_w, target_h), Image.LANCZOS)) as resized:
+                            _paste_panel(canvas, resized, y)
+                    else:
+                        _paste_panel(canvas, panel, y)
             y += target_h + gutter
 
         _save_chapter(canvas, out_path)
     return out_path
+
+
+def _paste_panel(canvas: Image.Image, panel: Image.Image, y: int) -> None:
+    if panel.mode == "RGBA":
+        with closing(panel.getchannel("A")) as alpha:
+            canvas.paste(panel, (0, y), alpha)
+    else:
+        canvas.paste(panel, (0, y))
 
 
 def _save_chapter(canvas: Image.Image, out_path: Path) -> None:
