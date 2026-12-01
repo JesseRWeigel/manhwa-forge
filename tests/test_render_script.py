@@ -1,4 +1,5 @@
 """Exercise saved-script rendering via the CLI without calling a provider."""
+from io import BytesIO
 import json
 
 import pytest
@@ -6,6 +7,7 @@ from click.testing import CliRunner
 from PIL import Image
 
 from manhwa_forge import cli
+from manhwa_forge.render import ErnieClient
 
 
 def invoke_render(tmp_path, ids):
@@ -40,19 +42,19 @@ def test_invalid_saved_script_cannot_start_rendering(tmp_path, monkeypatch, ids,
 def test_unique_saved_panel_ids_keep_their_filenames_and_seeds(tmp_path, monkeypatch):
     rendered = []
 
-    class Renderer:
-        def health(self):
-            return {}
+    def generate(_client, _prompt, _height, _width, *, seed):
+        rendered.append(seed)
+        with BytesIO() as buffer:
+            Image.new("RGB", (8, 8)).save(buffer, format="PNG")
+            return buffer.getvalue()
 
-        def generate_to_file(self, path, *, prompt, height, width, seed):
-            rendered.append((path.name, seed))
-            Image.new("RGB", (8, 8)).save(path)
-
-    monkeypatch.setattr(cli, "ErnieClient", Renderer)
+    monkeypatch.setattr(ErnieClient, "health", lambda *_: {})
+    monkeypatch.setattr(ErnieClient, "generate", generate)
     result, out = invoke_render(tmp_path, [4, 7])
 
     assert result.exit_code == 0, result.output
-    assert rendered == [("panel_04.png", 46), ("panel_07.png", 49)]
+    assert rendered == [46, 49]
+    assert sorted(path.name for path in (out / "panels").iterdir()) == ["panel_04.png", "panel_07.png"]
     assert (out / "chapter.png").is_file()
 
 
@@ -90,3 +92,23 @@ def test_render_script_rejects_a_directory_as_script(tmp_path):
     assert result.exit_code == 2
     assert "is a directory" in result.output
     assert not out.exists()
+
+
+@pytest.mark.parametrize("payload", [b"", b'{"error":"generator overloaded"}', b"\x89PNG\r\n\x1a\n"])
+def test_invalid_renderer_payload_preserves_existing_panel(tmp_path, monkeypatch, payload):
+    out = tmp_path / "new-render"
+    (out / "panels").mkdir(parents=True)
+    panel = out / "panels" / "panel_04.png"
+    chapter = out / "chapter.png"
+    Image.new("RGB", (8, 8), "blue").save(panel)
+    Image.new("RGB", (8, 8), "red").save(chapter)
+    saved = (panel.read_bytes(), chapter.read_bytes())
+    monkeypatch.setattr(ErnieClient, "health", lambda *_: {"ok": True})
+    monkeypatch.setattr(ErnieClient, "generate", lambda *_args, **_kwargs: payload)
+
+    result, _ = invoke_render(tmp_path, [4])
+    assert result.exit_code == 1
+    assert (panel.read_bytes(), chapter.read_bytes()) == saved
+    assert "panel_04.png" in result.output
+    assert "valid PNG" in result.output
+    assert list((out / "panels").iterdir()) == [panel]
