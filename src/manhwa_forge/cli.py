@@ -2,8 +2,10 @@
 from __future__ import annotations
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import click
+from requests import RequestException
 
 from .pipeline import generate_chapter
 from .render import ErnieClient, InvalidPanelImageError
@@ -43,6 +45,7 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
     from .prompts import build_panel_prompt, size_for_framing
     from .layout import compose_webtoon
     import time
+    from PIL import Image
     from pydantic import ValidationError
 
     try:
@@ -64,7 +67,6 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     panels_dir = out_dir / "panels"
-    panels_dir.mkdir(exist_ok=True)
 
     ernie = ErnieClient()
     try:
@@ -72,21 +74,41 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
     except Exception as e:
         raise click.ClickException(f"ERNIE server unreachable: {e}")
 
-    panel_paths = []
     t0 = time.time()
-    for beat in script.panels:
-        h, w = size_for_framing(beat.framing)
-        prompt = build_panel_prompt(beat, script)
-        p = panels_dir / f"panel_{beat.idx:02d}.png"
-        t = time.time()
-        try:
-            ernie.generate_to_file(p, prompt=prompt, height=h, width=w, seed=seed + beat.idx)
-        except InvalidPanelImageError as error:
-            raise click.ClickException(str(error)) from error
-        panel_paths.append(p)
-        click.echo(f"  [{beat.idx:02d}] {time.time()-t:.1f}s")
+    final = out_dir / "chapter.png"
+    # Keep the last complete render intact until all new panels and the
+    # composite have been produced. Stage on the destination filesystem.
+    with TemporaryDirectory(prefix=".render-", dir=out_dir) as scratch:
+        staging = Path(scratch)
+        panel_paths = []
+        for beat in script.panels:
+            h, w = size_for_framing(beat.framing)
+            prompt = build_panel_prompt(beat, script)
+            panel = staging / f"panel_{beat.idx:02d}.png"
+            t = time.time()
+            try:
+                ernie.generate_to_file(panel, prompt=prompt, height=h, width=w, seed=seed + beat.idx)
+            except InvalidPanelImageError as error:
+                raise click.ClickException(str(error)) from error
+            except (RequestException, OSError) as error:
+                raise click.ClickException(f"Could not render {panel.name}: {error}") from error
+            panel_paths.append(panel)
+            click.echo(f"  [{beat.idx:02d}] {time.time()-t:.1f}s")
 
-    final = compose_webtoon(panel_paths, out_dir / "chapter.png", title=script.title)
+        staged_chapter = staging / final.name
+        try:
+            compose_webtoon(panel_paths, staged_chapter, title=script.title)
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            raise click.ClickException(f"Could not compose chapter: {error}") from error
+
+        try:
+            panels_dir.mkdir(exist_ok=True)
+            for panel in panel_paths:
+                panel.replace(panels_dir / panel.name)
+            staged_chapter.replace(final)
+        except OSError as error:
+            raise click.ClickException(f"Could not save render to {out_dir}: {error}") from error
+
     click.secho(f"\n✓ {final}  ({time.time()-t0:.1f}s)", fg="green")
 
 
