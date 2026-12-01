@@ -112,3 +112,35 @@ def test_invalid_renderer_payload_preserves_existing_panel(tmp_path, monkeypatch
     assert "panel_04.png" in result.output
     assert "valid PNG" in result.output
     assert list((out / "panels").iterdir()) == [panel]
+
+
+def test_later_renderer_timeout_preserves_entire_previous_chapter(tmp_path, monkeypatch):
+    from requests import Timeout
+
+    out = tmp_path / "new-render"
+    panels = out / "panels"
+    panels.mkdir(parents=True)
+    previous = [panels / "panel_04.png", panels / "panel_07.png", out / "chapter.png"]
+    for path in previous:
+        Image.new("RGB", (8, 8), "blue").save(path)
+    saved = {path: path.read_bytes() for path in previous}
+    attempted = []
+
+    def generate(_client, _prompt, _height, _width, *, seed):
+        attempted.append(seed)
+        if seed == 49:
+            raise Timeout("fixture timeout")
+        with BytesIO() as buffer:
+            Image.new("RGB", (8, 8), "red").save(buffer, format="PNG")
+            return buffer.getvalue()
+
+    monkeypatch.setattr(ErnieClient, "health", lambda *_: {})
+    monkeypatch.setattr(ErnieClient, "generate", generate)
+    result, _ = invoke_render(tmp_path, [4, 7])
+
+    assert result.exit_code == 1
+    assert attempted == [46, 49]
+    assert {path: path.read_bytes() for path in previous} == saved
+    assert "panel_07.png" in result.output
+    assert "fixture timeout" in result.output
+    assert sorted(out.iterdir()) == [out / "chapter.png", panels]
