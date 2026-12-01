@@ -1,9 +1,15 @@
 """Thin client for the ERNIE-Image-Turbo Flask server."""
 from __future__ import annotations
+from io import BytesIO
 import os
 import time
 from pathlib import Path
 import requests
+from PIL import Image
+
+
+class InvalidPanelImageError(ValueError):
+    """The renderer returned bytes that cannot be decoded as a PNG."""
 
 
 class ErnieClient:
@@ -38,6 +44,13 @@ class ErnieClient:
 
     def generate_to_file(self, path: Path, prompt: str, height: int, width: int, **kwargs) -> Path:
         data = self.generate(prompt, height, width, **kwargs)
+        # An HTTP 200 can still contain an error body or a truncated image.
+        # Never replace a usable panel with bytes the compositor cannot read.
+        try:
+            with Image.open(BytesIO(data), formats=["PNG"]) as image:
+                image.load()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+            raise InvalidPanelImageError(f"Renderer did not return a valid PNG for {path.name}") from error
         path.write_bytes(data)
         return path
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import click
 
 from .pipeline import generate_chapter
-from .render import ErnieClient
+from .render import ErnieClient, InvalidPanelImageError
 
 
 @click.group()
@@ -79,7 +79,10 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
         prompt = build_panel_prompt(beat, script)
         p = panels_dir / f"panel_{beat.idx:02d}.png"
         t = time.time()
-        ernie.generate_to_file(p, prompt=prompt, height=h, width=w, seed=seed + beat.idx)
+        try:
+            ernie.generate_to_file(p, prompt=prompt, height=h, width=w, seed=seed + beat.idx)
+        except InvalidPanelImageError as error:
+            raise click.ClickException(str(error)) from error
         panel_paths.append(p)
         click.echo(f"  [{beat.idx:02d}] {time.time()-t:.1f}s")
 
