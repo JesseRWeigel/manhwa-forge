@@ -67,11 +67,17 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
         seen_indices.add(beat.idx)
 
     saved_script = out_dir / "script.json"
-    if saved_script.is_dir():
-        raise click.ClickException(f"Could not save render: {saved_script} is a directory")
+    final = out_dir / "chapter.png"
+    panels_dir = out_dir / "panels"
+    # Check predictable type collisions before rendering or moving any panels.
+    if (panels_dir.exists() or panels_dir.is_symlink()) and not panels_dir.is_dir():
+        raise click.ClickException(f"Could not save render: {panels_dir} is not a directory")
+    destinations = [saved_script, final, *(panels_dir / f"panel_{beat.idx:02d}.png" for beat in script.panels)]
+    for path in destinations:
+        if path.is_dir():
+            raise click.ClickException(f"Could not save render: {path} is a directory")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    panels_dir = out_dir / "panels"
 
     ernie = ErnieClient()
     try:
@@ -80,7 +86,6 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
         raise click.ClickException(f"ERNIE server unreachable: {e}")
 
     t0 = time.time()
-    final = out_dir / "chapter.png"
     # Keep the last complete render intact until all new panels and the
     # composite have been produced. Stage on the destination filesystem.
     with TemporaryDirectory(prefix=".render-", dir=out_dir) as scratch:

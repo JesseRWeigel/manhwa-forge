@@ -205,3 +205,37 @@ def test_render_script_rejects_script_destination_directory_before_rendering(tmp
     assert "script.json is a directory" in result.output
     assert previous.read_bytes() == b"previous chapter"
     assert not (out / "panels").exists()
+
+
+@pytest.mark.parametrize(
+    ("collision", "expected"),
+    [
+        ("chapter.png", "chapter.png is a directory"),
+        ("panels/panel_07.png", "panel_07.png is a directory"),
+        ("panels", "panels is not a directory"),
+    ],
+)
+def test_render_script_rejects_output_collisions_before_rendering(
+    tmp_path, monkeypatch, collision, expected
+):
+    out = tmp_path / "new-render"
+    out.mkdir()
+    blocker = out / collision
+    if collision == "panels":
+        blocker.write_bytes(b"not a directory")
+        previous = out / "chapter.png"
+    else:
+        blocker.mkdir(parents=True)
+        previous = out / "panels" / "panel_04.png"
+        previous.parent.mkdir(exist_ok=True)
+    previous.write_bytes(b"previous output")
+
+    def unavailable():
+        pytest.fail("Incompatible output must not initialize the renderer")
+
+    monkeypatch.setattr(cli, "ErnieClient", unavailable)
+    result, _ = invoke_render(tmp_path, [4, 7])
+
+    assert result.exit_code == 1, result.output
+    assert expected in result.output
+    assert previous.read_bytes() == b"previous output"
