@@ -169,9 +169,10 @@ manhwa-forge render-script \
   --out chapters/ramen-shop-v2/
 ```
 
-If rendering or composing fails, existing panels and the chapter image in
-`--out` are left unchanged. The command saves the new files only after all
-panels and the chapter image have been produced.
+A successful re-render saves a copy of the input as `script.json` beside the
+new `panels/` and `chapter.png`, so you can reassemble that output without
+either model. If rendering or composing fails, the saved script, panels,
+and chapter image in `--out` are left unchanged.
 
 ### Reassemble saved panels without a model
 Pass the panel files in reading order to make a new vertical chapter PNG.

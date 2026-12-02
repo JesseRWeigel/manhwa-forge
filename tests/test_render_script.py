@@ -123,7 +123,9 @@ def test_later_renderer_timeout_preserves_entire_previous_chapter(tmp_path, monk
     previous = [panels / "panel_04.png", panels / "panel_07.png", out / "chapter.png"]
     for path in previous:
         Image.new("RGB", (8, 8), "blue").save(path)
-    saved = {path: path.read_bytes() for path in previous}
+    old_script = out / "script.json"
+    old_script.write_text('{"title": "Old script"}', encoding="utf-8")
+    saved = {path: path.read_bytes() for path in [*previous, old_script]}
     attempted = []
 
     def generate(_client, _prompt, _height, _width, *, seed):
@@ -140,7 +142,66 @@ def test_later_renderer_timeout_preserves_entire_previous_chapter(tmp_path, monk
 
     assert result.exit_code == 1
     assert attempted == [46, 49]
-    assert {path: path.read_bytes() for path in previous} == saved
+    assert {path: path.read_bytes() for path in saved} == saved
     assert "panel_07.png" in result.output
     assert "fixture timeout" in result.output
-    assert sorted(out.iterdir()) == [out / "chapter.png", panels]
+    assert sorted(out.iterdir()) == [out / "chapter.png", panels, old_script]
+
+
+@pytest.mark.parametrize("existing", ["missing", "stale", "symlink"])
+def test_render_script_outputs_a_recomposable_chapter(tmp_path, monkeypatch, existing):
+    out = tmp_path / "new-render"
+    if existing != "missing":
+        out.mkdir()
+    if existing == "symlink":
+        try:
+            (out / "script.json").symlink_to(tmp_path / "script.json")
+        except OSError:
+            pytest.skip("Local filesystem does not allow symlinks")
+    elif existing == "stale":
+        (out / "script.json").write_text('{"title": "Old draft"}', encoding="utf-8")
+
+    def generate(_client, _prompt, _height, _width, *, seed):
+        with BytesIO() as buffer:
+            Image.new("RGB", (8, 8), "red" if seed == 49 else "blue").save(buffer, format="PNG")
+            return buffer.getvalue()
+
+    monkeypatch.setattr(ErnieClient, "health", lambda *_: {})
+    monkeypatch.setattr(ErnieClient, "generate", generate)
+    result, _ = invoke_render(tmp_path, [7, 4])
+    assert result.exit_code == 0, result.output
+
+    def unavailable():
+        pytest.fail("Saved-panel composition must not initialize the renderer")
+
+    monkeypatch.setattr(cli, "ErnieClient", unavailable)
+    recovered = out / "recovered.png"
+    composed = CliRunner().invoke(
+        cli.cli,
+        ["compose", "--script", str(out / "script.json"), "--out", str(recovered)],
+    )
+    assert composed.exit_code == 0, composed.output
+    assert not (out / "script.json").is_symlink()
+    assert (out / "script.json").read_bytes() == (tmp_path / "script.json").read_bytes()
+    with Image.open(out / "chapter.png") as original, Image.open(recovered) as rebuilt:
+        assert rebuilt.size == original.size
+        assert rebuilt.tobytes() == original.tobytes()
+
+
+
+def test_render_script_rejects_script_destination_directory_before_rendering(tmp_path, monkeypatch):
+    out = tmp_path / "new-render"
+    (out / "script.json").mkdir(parents=True)
+    previous = out / "chapter.png"
+    previous.write_bytes(b"previous chapter")
+
+    def unavailable():
+        pytest.fail("Incompatible output must not initialize the renderer")
+
+    monkeypatch.setattr(cli, "ErnieClient", unavailable)
+    result, _ = invoke_render(tmp_path, [4])
+
+    assert result.exit_code == 1, result.output
+    assert "script.json is a directory" in result.output
+    assert previous.read_bytes() == b"previous chapter"
+    assert not (out / "panels").exists()

@@ -49,7 +49,8 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
     from pydantic import ValidationError
 
     try:
-        script = ChapterScript.model_validate_json(script_path.read_text(encoding="utf-8"))
+        script_bytes = script_path.read_bytes()
+        script = ChapterScript.model_validate_json(script_bytes.decode("utf-8"))
     except (OSError, UnicodeError) as error:
         raise click.ClickException(f"Could not read saved script {script_path}: {error}") from error
     except ValidationError as error:
@@ -64,6 +65,10 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
         if beat.idx in seen_indices:
             raise click.ClickException(f"Duplicate panel index: {beat.idx}")
         seen_indices.add(beat.idx)
+
+    saved_script = out_dir / "script.json"
+    if saved_script.is_dir():
+        raise click.ClickException(f"Could not save render: {saved_script} is a directory")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     panels_dir = out_dir / "panels"
@@ -80,6 +85,15 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
     # composite have been produced. Stage on the destination filesystem.
     with TemporaryDirectory(prefix=".render-", dir=out_dir) as scratch:
         staging = Path(scratch)
+        staged_script = staging / saved_script.name
+        try:
+            # Do not follow the output filename if it is a symlink. An export
+            # should not depend on a script in another directory staying put.
+            copy_script = script_path.resolve() != saved_script.parent.resolve() / saved_script.name
+            if copy_script:
+                staged_script.write_bytes(script_bytes)
+        except OSError as error:
+            raise click.ClickException(f"Could not stage saved script for {out_dir}: {error}") from error
         panel_paths = []
         for beat in script.panels:
             h, w = size_for_framing(beat.framing)
@@ -106,6 +120,8 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
             for panel in panel_paths:
                 panel.replace(panels_dir / panel.name)
             staged_chapter.replace(final)
+            if copy_script:
+                staged_script.replace(saved_script)
         except OSError as error:
             raise click.ClickException(f"Could not save render to {out_dir}: {error}") from error
 
