@@ -117,3 +117,49 @@ def test_compose_blends_transparent_panels_over_the_page(tmp_path):
         assert chapter.getpixel((0, GUTTER_PX)) == (252, 123, 122)
         assert chapter.getpixel((0, 2 * GUTTER_PX + 4)) == (248, 247, 244)
         assert chapter.getpixel((1, 2 * GUTTER_PX + 4)) == (0, 255, 0)
+
+
+def test_compose_honors_jpeg_orientation_for_pixels_and_layout(tmp_path):
+    turned, ordinary = tmp_path / "turned.jpg", tmp_path / "ordinary.png"
+    output = tmp_path / "chapter.png"
+    # Encoded as a landscape panel; EXIF 6 displays it rotated clockwise.
+    with Image.new("RGB", (32, 16), "red") as panel:
+        panel.paste("blue", (16, 0, 32, 16))
+        exif = panel.getexif()
+        exif[274] = 6
+        panel.save(turned, quality=100, subsampling=0, exif=exif)
+    with Image.new("RGB", (24, 8), "green") as panel:
+        panel.save(ordinary)
+
+    result = CliRunner().invoke(
+        cli, ["compose", "--out", str(output), str(turned), str(ordinary)]
+    )
+
+    assert result.exit_code == 0, result.output
+    with Image.open(output) as chapter:
+        assert chapter.size == (24, 48 + 8 + 3 * GUTTER_PX)
+        r, _, b = chapter.getpixel((12, GUTTER_PX + 8))
+        assert r > 240 and b < 15
+        r, _, b = chapter.getpixel((12, GUTTER_PX + 40))
+        assert b > 240 and r < 15
+        assert chapter.getpixel((12, 2 * GUTTER_PX + 48)) == (0, 128, 0)
+
+
+def test_compose_mirrors_jpeg_without_swapping_its_axes(tmp_path):
+    mirrored = tmp_path / "mirrored.jpg"
+    output = tmp_path / "chapter.png"
+    with Image.new("RGB", (32, 16), "red") as panel:
+        panel.paste("blue", (16, 0, 32, 16))
+        exif = panel.getexif()
+        exif[274] = 2
+        panel.save(mirrored, quality=100, subsampling=0, exif=exif)
+
+    result = CliRunner().invoke(cli, ["compose", "--out", str(output), str(mirrored)])
+
+    assert result.exit_code == 0, result.output
+    with Image.open(output) as chapter:
+        assert chapter.size == (32, 16 + 2 * GUTTER_PX)
+        r, _, b = chapter.getpixel((4, GUTTER_PX + 8))
+        assert b > 240 and r < 15
+        r, _, b = chapter.getpixel((27, GUTTER_PX + 8))
+        assert r > 240 and b < 15
