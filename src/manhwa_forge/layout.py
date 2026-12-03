@@ -13,7 +13,7 @@ from __future__ import annotations
 from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from PIL import Image, ImageDraw, ImageFont
+from PIL import ExifTags, Image, ImageDraw, ImageFont, ImageOps
 
 GUTTER_PX = 40
 PAGE_BG = (248, 247, 244)  # warm off-white, eye-friendly on mobile
@@ -40,7 +40,11 @@ def compose_webtoon(
     sizes = []
     for path in panel_paths:
         with Image.open(path) as source:
-            sizes.append(source.size)
+            width, height = source.size
+            # JPEG EXIF is in the header. Other formats may decode the pixels
+            # when reading EXIF, so leave their existing layout path alone.
+            orientation = _jpeg_orientation(source)
+            sizes.append((height, width) if orientation in (5, 6, 7, 8) else (width, height))
     target_w = min(max_width, max(width for width, _ in sizes))
     # A valid thin panel may round down to zero rows. Keep one row.
     heights = [max(1, height * target_w // width) for width, height in sizes]
@@ -54,6 +58,8 @@ def compose_webtoon(
         y = title_h + gutter
         for path, target_h in zip(panel_paths, heights):
             with closing(Image.open(path)) as source:
+                if _jpeg_orientation(source) in (2, 3, 4, 5, 6, 7, 8):
+                    ImageOps.exif_transpose(source, in_place=True)
                 # PNGs may store alpha in a channel or as a transparent
                 # palette/color entry. Preserve it through resizing.
                 has_alpha = "A" in source.getbands() or "transparency" in source.info
@@ -67,6 +73,10 @@ def compose_webtoon(
 
         _save_chapter(canvas, out_path)
     return out_path
+
+
+def _jpeg_orientation(source: Image.Image) -> int:
+    return source.getexif().get(ExifTags.Base.Orientation, 1) if source.format == "JPEG" else 1
 
 
 def _paste_panel(canvas: Image.Image, panel: Image.Image, y: int) -> None:
