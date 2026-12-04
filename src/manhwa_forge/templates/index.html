@@ -85,6 +85,7 @@ function makeSlot(i) {
 
 const recoveryIntervalMs = 5000;
 const maxRecoveryRetries = 120;
+const initialStatusRetries = 2;
 const lastJobKey = "manhwa-forge:last-job";
 const isJobId = (id) => typeof id === "string" && /^[a-f0-9]{12}$/.test(id);
 function restoreJobId() {
@@ -197,7 +198,9 @@ function watchJob(jobId) {
           break;
         }
         if (status === "pending" || status === "running") knownActive = true;
-        if (!knownActive || attempt === maxRecoveryRetries) break;
+        // Give an initially unavailable status a short grace period. A known
+        // active job keeps the existing, longer recovery window.
+        if (attempt === maxRecoveryRetries || (!knownActive && attempt >= initialStatusRetries)) break;
         pill.textContent = "checking render…";
         await new Promise(resolve => setTimeout(resolve, recoveryIntervalMs));
       }

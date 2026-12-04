@@ -88,10 +88,29 @@ test("a reconnecting stream performs no fallback request", async () => {
   assert.equal(element("go").disabled, true);
 });
 
-test("an unreachable status remains visibly uncertain", async () => {
-  const {element, stream} = await launch("unreachable");
+test("an initially unreachable status can recover without a refresh or duplicate render", async () => {
+  const {element, stream, requests, waits, advance} = await launch(["unreachable", "done"]);
   stream.close();
-  await stream.listeners.error({});
+  const recovery = stream.listeners.error({});
+  await new Promise(setImmediate);
+  assert.equal(element("go").disabled, true);
+  await element("f").listeners.submit({preventDefault() {}});
+  await advance(); await recovery;
+  assert.deepEqual(waits, [5000]);
+  assert.deepEqual(requests, ["/api/generate", "/api/jobs/d9c1f2409aa2", "/api/jobs/d9c1f2409aa2"]);
+  assert.equal(element("statusPill").textContent, "done");
+  assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+  assert.equal(element("go").disabled, false);
+});
+
+test("an unreachable status remains visibly uncertain", async () => {
+  const {element, stream, requests, waits, advance} = await launch("unreachable");
+  stream.close();
+  const recovery = stream.listeners.error({});
+  await new Promise(setImmediate);
+  await advance(); await advance(); await recovery;
+  assert.deepEqual(waits, [5000, 5000]);
+  assert.deepEqual(requests, ["/api/generate", ...Array(3).fill("/api/jobs/d9c1f2409aa2")]);
   assert.match(element("errBox").textContent, /may still be running/i);
   assert.equal(element("go").disabled, false);
 });
