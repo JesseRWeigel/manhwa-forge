@@ -1,5 +1,6 @@
 """End-to-end chapter generation pipeline."""
 from __future__ import annotations
+from collections.abc import Iterable
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +12,16 @@ from .models import ChapterManifest
 from .prompts import build_panel_prompt, size_for_framing
 from .render import ErnieClient, wait_for_server
 from .story import generate_script, LLMClient
+
+
+def _panel_filename(idx: int) -> str:
+    return f"panel_{idx:02d}.png"
+
+
+def _check_export_paths(paths: Iterable[Path]) -> None:
+    for path in paths:
+        if path.is_dir():
+            raise IsADirectoryError(f"Could not save generated chapter: {path} is a directory")
 
 
 def generate_chapter(
@@ -25,7 +36,10 @@ def generate_chapter(
 ) -> ChapterManifest:
     """Full pipeline: idea → script → images → composited chapter PNG."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "panels").mkdir(exist_ok=True)
+    final_path = out_dir / "chapter.png"
+    _check_export_paths((out_dir / "script.json", final_path, out_dir / "manifest.json"))
+    panels_dir = out_dir / "panels"
+    panels_dir.mkdir(exist_ok=True)
 
     if ernie is None:
         ernie = ErnieClient()
@@ -41,6 +55,11 @@ def generate_chapter(
     if verbose:
         print(f"[1/3] Drafting script ({n_panels} panels)...")
     script = generate_script(idea, n_panels, style_hint, llm)
+    # The script now fixes the filenames. Reject a known-bad export before
+    # starting any of the expensive image requests.
+    for beat in script.panels:
+        panel = panels_dir / _panel_filename(beat.idx)
+        _check_export_paths((panel, panel.with_suffix(".prompt.txt")))
     if verbose:
         print(f"      title: {script.title}")
         print(f"      style: {script.style}")
@@ -62,7 +81,7 @@ def generate_chapter(
             h, w = size_for_framing(beat.framing)
             prompt = build_panel_prompt(beat, script)
             seed = seed_base + beat.idx
-            path = staged_panels / f"panel_{beat.idx:02d}.png"
+            path = staged_panels / _panel_filename(beat.idx)
             t = time.time()
             ernie.generate_to_file(path, prompt=prompt, height=h, width=w, seed=seed)
             panel_paths.append(path)
@@ -75,7 +94,6 @@ def generate_chapter(
         # Phase 3 — composite
         if verbose:
             print("[3/3] Composing chapter...")
-        final_path = out_dir / "chapter.png"
         compose_webtoon(panel_paths, staging / final_path.name, title=script.title)
 
         elapsed = time.time() - t_start
@@ -99,9 +117,8 @@ def generate_chapter(
             staging / "script.json", staging / final_path.name, manifest_path,
         ]
         replacements = [(source, out_dir / source.relative_to(staging)) for source in artifacts]
-        for _, destination in replacements:
-            if destination.is_dir():
-                raise IsADirectoryError(f"Could not save generated chapter: {destination} is a directory")
+        # Recheck after rendering, since the export folder may have changed.
+        _check_export_paths(destination for _, destination in replacements)
         for source, destination in replacements:
             source.replace(destination)
     if verbose:

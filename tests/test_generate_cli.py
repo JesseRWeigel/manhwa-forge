@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 from PIL import Image
 
@@ -112,5 +113,83 @@ def test_generate_checks_all_destination_types_before_replacing_any_artifacts(tm
     assert isinstance(result.exception, IsADirectoryError)
     assert str(collision) in str(result.exception)
     assert collision.is_dir()
+    assert {file: file.read_bytes() for file in prior} == prior
+    assert not list(output.glob(".generate-*"))
+
+
+
+@pytest.mark.parametrize("name", ["script.json", "chapter.png", "manifest.json"])
+def test_generate_detects_fixed_collision_before_provider_setup(tmp_path, monkeypatch, name):
+    output = tmp_path / "latest"
+    collision = output / name
+    collision.mkdir(parents=True)
+    prior = output / "keep.txt"
+    prior.write_bytes(b"previous export")
+    calls = []
+    monkeypatch.setattr(pipeline, "ErnieClient", lambda: calls.append("renderer"))
+    monkeypatch.setattr(pipeline, "generate_script", lambda *args: calls.append("story"))
+
+    result = run_generate(output)
+
+    assert not calls
+    assert result.exit_code == 1
+    assert isinstance(result.exception, IsADirectoryError)
+    assert str(collision) in str(result.exception)
+    assert collision.is_dir()
+    assert prior.read_bytes() == b"previous export"
+    assert not list(output.glob(".generate-*"))
+
+
+@pytest.mark.parametrize("name", ["panel_01.png", "panel_01.prompt.txt"])
+def test_generate_detects_panel_collision_before_first_render(tmp_path, monkeypatch, name):
+    output = tmp_path / "latest"
+    prior = previous_export(output)
+    collision = output / "panels" / name
+    collision.mkdir()
+    configure_generation(monkeypatch)
+    renderer = pipeline.ErnieClient
+    calls = []
+
+    def tracked_renderer():
+        client = renderer()
+        generate = client.generate_to_file
+
+        def track(*args, **kwargs):
+            calls.append(kwargs["seed"])
+            return generate(*args, **kwargs)
+
+        client.generate_to_file = track
+        return client
+
+    monkeypatch.setattr(pipeline, "ErnieClient", tracked_renderer)
+    result = run_generate(output)
+
+    assert not calls
+    assert result.exit_code == 1
+    assert isinstance(result.exception, IsADirectoryError)
+    assert str(collision) in str(result.exception)
+    assert collision.is_dir()
+    assert {file: file.read_bytes() for file in prior} == prior
+    assert not list(output.glob(".generate-*"))
+
+
+def test_generate_rechecks_destinations_after_rendering(tmp_path, monkeypatch):
+    output = tmp_path / "latest"
+    prior = previous_export(output)
+    configure_generation(monkeypatch)
+    collision = output / "panels" / "panel_01.prompt.txt"
+    compose = pipeline.compose_webtoon
+
+    def make_late_collision(*args, **kwargs):
+        composed = compose(*args, **kwargs)
+        collision.mkdir()
+        return composed
+
+    monkeypatch.setattr(pipeline, "compose_webtoon", make_late_collision)
+    result = run_generate(output)
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, IsADirectoryError)
+    assert str(collision) in str(result.exception)
     assert {file: file.read_bytes() for file in prior} == prior
     assert not list(output.glob(".generate-*"))
