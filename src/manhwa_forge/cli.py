@@ -7,8 +7,11 @@ from tempfile import TemporaryDirectory
 import click
 from requests import RequestException
 
+from .layout import MAX_WIDTH
 from .pipeline import generate_chapter
 from .render import ErnieClient, InvalidPanelImageError
+
+MAX_COMPOSE_PIXELS = 100_000_000
 
 
 @click.group()
@@ -141,11 +144,16 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
 @click.option("--out", "output", required=True, type=click.Path(dir_okay=False, path_type=Path),
               help="Destination chapter PNG.")
 @click.option("--title", default=None, help="Optional chapter title banner.")
-def compose(panels: tuple[Path, ...], output: Path, title: str | None, script_path: Path | None) -> None:
+@click.option("--max-width", default=MAX_WIDTH, show_default=True,
+              type=click.IntRange(1, MAX_WIDTH), help="Limit the exported chapter width in pixels.")
+def compose(
+    panels: tuple[Path, ...], output: Path, title: str | None, script_path: Path | None,
+    max_width: int,
+) -> None:
     """Build a webtoon PNG from saved panels in the order given. No model needed."""
     from PIL import Image
 
-    from .layout import compose_webtoon
+    from .layout import ChapterSizeError, compose_webtoon
     from .models import ChapterScript
 
     if bool(panels) == (script_path is not None):
@@ -173,7 +181,11 @@ def compose(panels: tuple[Path, ...], output: Path, title: str | None, script_pa
         destination = output.resolve()
         if any(panel.resolve() == destination for panel in panels):
             raise click.ClickException("Output must not be one of the input panels")
-        compose_webtoon(list(panels), output, title=title)
+        compose_webtoon(
+            list(panels), output, title=title, max_width=max_width, max_pixels=MAX_COMPOSE_PIXELS
+        )
+    except ChapterSizeError as error:
+        raise click.ClickException(f"{error}. Try a smaller --max-width or split the chapter.") from error
     except (OSError, ValueError, Image.DecompressionBombError) as error:
         raise click.ClickException(f"Could not compose chapter: {error}") from error
     click.secho(f"✓ {output}", fg="green")

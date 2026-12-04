@@ -179,6 +179,9 @@ Pass the panel files in reading order to make a new vertical chapter PNG.
 This is useful after editing a panel or changing the order. It does not start
 either model server or regenerate any art. Use still images for panels. If an
 input has multiple frames, export the frame you want as a still image first.
+Exports above 100 million pixels are rejected before allocating the chapter
+image, without replacing an existing export. Use a smaller `--max-width`
+(default 1600 pixels), or compose the chapter in sections.
 
 ```bash
 manhwa-forge compose --out chapters/ramen-shop/reordered.png --title "Ramen Shop" \

@@ -20,6 +20,10 @@ PAGE_BG = (248, 247, 244)  # warm off-white, eye-friendly on mobile
 MAX_WIDTH = 1600  # cap width so the chapter file isn't absurdly large
 
 
+class ChapterSizeError(ValueError):
+    """The proposed output exceeds the caller’s pixel budget."""
+
+
 def _load_images(paths: list[Path]) -> list[Image.Image]:
     return [Image.open(p).convert("RGB") for p in paths]
 
@@ -30,6 +34,8 @@ def compose_webtoon(
     title: str | None = None,
     gutter: int = GUTTER_PX,
     max_width: int = MAX_WIDTH,
+    *,
+    max_pixels: int | None = None,
 ) -> Path:
     """Stack panels vertically into one tall chapter image."""
     if not panel_paths:
@@ -53,6 +59,12 @@ def compose_webtoon(
 
     title_h = 140 if title else 0
     total_h = title_h + sum(heights) + gutter * (len(heights) + 1)
+    total_pixels = target_w * total_h
+    if max_pixels is not None and total_pixels > max_pixels:
+        raise ChapterSizeError(
+            f"Chapter would be {target_w:,} × {total_h:,} ({total_pixels:,} pixels), "
+            f"over the {max_pixels:,}-pixel limit"
+        )
     with closing(Image.new("RGB", (target_w, total_h), PAGE_BG)) as canvas:
         if title:
             _draw_title(canvas, title, target_w, title_h)
