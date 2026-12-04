@@ -163,3 +163,31 @@ def test_compose_mirrors_jpeg_without_swapping_its_axes(tmp_path):
         assert b > 240 and r < 15
         r, _, b = chapter.getpixel((27, GUTTER_PX + 8))
         assert r > 240 and b < 15
+
+
+def test_compose_rejects_animated_panel_before_replacing_previous_export(tmp_path):
+    animated = tmp_path / "panel.png"
+    output = tmp_path / "chapter.png"
+    with (
+        Image.new("RGB", (8, 4), "red") as cover,
+        Image.new("RGB", (8, 4), "blue") as first_frame,
+        Image.new("RGB", (8, 4), "green") as second_frame,
+    ):
+        # The default image is only a poster, not either animation frame.
+        cover.save(
+            animated, save_all=True, append_images=[first_frame, second_frame],
+            default_image=True, duration=100, loop=0,
+        )
+    with Image.open(animated) as panel:
+        assert panel.is_animated and panel.n_frames == 3
+    with Image.new("RGB", (8, 4), "purple") as previous:
+        previous.save(output)
+    previous_bytes = output.read_bytes()
+
+    result = CliRunner().invoke(cli, ["compose", "--out", str(output), str(animated)])
+
+    assert result.exit_code == 1, result.output
+    assert "Animated or multi-frame panel" in result.output
+    assert str(animated) in result.output
+    assert "export one frame" in result.output
+    assert output.read_bytes() == previous_bytes

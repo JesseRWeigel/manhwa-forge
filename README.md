@@ -177,7 +177,8 @@ and chapter image in `--out` are left unchanged.
 ### Reassemble saved panels without a model
 Pass the panel files in reading order to make a new vertical chapter PNG.
 This is useful after editing a panel or changing the order. It does not start
-either model server or regenerate any art.
+either model server or regenerate any art. Use still images for panels. If an
+input has multiple frames, export the frame you want as a still image first.
 
 ```bash
 manhwa-forge compose --out chapters/ramen-shop/reordered.png --title "Ramen Shop" \

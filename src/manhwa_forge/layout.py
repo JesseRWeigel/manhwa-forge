@@ -40,6 +40,8 @@ def compose_webtoon(
     sizes = []
     for path in panel_paths:
         with Image.open(path) as source:
+            if getattr(source, "is_animated", False):
+                raise ValueError(f"Animated or multi-frame panel: {path}; export one frame as a still image first")
             width, height = source.size
             # JPEG EXIF is in the header. Other formats may decode the pixels
             # when reading EXIF, so leave their existing layout path alone.
