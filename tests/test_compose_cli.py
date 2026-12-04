@@ -191,3 +191,50 @@ def test_compose_rejects_animated_panel_before_replacing_previous_export(tmp_pat
     assert str(animated) in result.output
     assert "export one frame" in result.output
     assert output.read_bytes() == previous_bytes
+
+
+def test_compose_refuses_oversized_layout_before_allocating_canvas(tmp_path, monkeypatch):
+    # Each input is small, but matching widths would scale the second panel
+    # from 1x40 pixels to 1600x64000 before adding the gutters.
+    wide, thin = tmp_path / "wide.png", tmp_path / "thin.png"
+    output = tmp_path / "chapter.png"
+    with Image.new("RGB", (1600, 1), "red") as panel:
+        panel.save(wide)
+    with Image.new("RGB", (1, 40), "blue") as panel:
+        panel.save(thin)
+    with Image.new("RGB", (8, 4), "purple") as previous:
+        previous.save(output)
+    previous_bytes = output.read_bytes()
+    original_new = Image.new
+
+    def prevent_large_allocation(mode, size, *args, **kwargs):
+        assert size[0] * size[1] <= 100_000_000, "oversized canvas allocated"
+        return original_new(mode, size, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "new", prevent_large_allocation)
+    runner = CliRunner()
+    args = ["compose", "--out", str(output), str(wide), str(thin)]
+    result = runner.invoke(cli, args)
+
+    assert result.exit_code == 1
+    assert "100,000,000-pixel limit" in result.output
+    assert "102,593,600 pixels" in result.output
+    assert "--max-width" in result.output
+    assert output.read_bytes() == previous_bytes
+
+    narrow = runner.invoke(cli, [*args, "--max-width", "80"])
+    assert narrow.exit_code == 0, narrow.output
+    with Image.open(output) as exported:
+        assert exported.size == (80, 3321)
+
+
+def test_compose_max_width_does_not_upscale_all_panels(tmp_path):
+    panel, output = tmp_path / "panel.png", tmp_path / "chapter.png"
+    with Image.new("RGB", (80, 10), "red") as source:
+        source.save(panel)
+    result = CliRunner().invoke(
+        cli, ["compose", "--max-width", "160", "--out", str(output), str(panel)]
+    )
+    assert result.exit_code == 0, result.output
+    with Image.open(output) as chapter:
+        assert chapter.size == (80, 10 + 2 * GUTTER_PX)
