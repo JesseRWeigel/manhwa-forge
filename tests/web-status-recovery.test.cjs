@@ -208,12 +208,16 @@ async function restoredPage(status, storedId = "d9c1f2409aa2") {
   const requests = [], elements = new Map();
   let stored = storedId;
   let stream;
+  let lookups = 0;
+  const waits = [];
+  let release;
   function element(id) {
     if (!elements.has(id)) {
       const classes = new Set();
       elements.set(id, {
-        style: {}, classList: {add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x)},
-        addEventListener() {},
+        style: {}, listeners: {},
+        classList: {add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x)},
+        addEventListener(name, fn) { this.listeners[name] = fn; },
       });
     }
     return elements.get(id);
@@ -231,14 +235,20 @@ async function restoredPage(status, storedId = "d9c1f2409aa2") {
     },
     EventSource: FakeEventSource,
     AbortSignal,
+    setTimeout(fn, ms) { waits.push(ms); release = fn; },
     fetch: async url => {
       requests.push(url);
-      if (status === "unreachable") throw new Error("offline");
-      return {ok: status !== "missing", status: status === "missing" ? 404 : 200, json: async () => ({status})};
+      const value = Array.isArray(status) ? status[Math.min(lookups++, status.length - 1)] : status;
+      if (value === "unreachable") throw new Error("offline");
+      return {ok: value !== "missing", status: value === "missing" ? 404 : 200, json: async () => ({status: value})};
     },
   });
   await new Promise(setImmediate);
-  return {element, requests, stream, stored};
+  return {element, requests, waits, get stream() { return stream; }, get stored() { return stored; }, advance: async () => {
+    assert.equal(typeof release, "function");
+    const ready = release; release = undefined; ready();
+    await new Promise(setImmediate);
+  }};
 }
 
 test("refresh restores a completed chapter without starting another render", async () => {
@@ -273,12 +283,41 @@ test("refresh will not query an invalid stored job ID", async () => {
   assert.equal(stored, null);
 });
 
-test("a temporary status error on refresh does not discard the job ID", async () => {
-  const {element, requests, stored} = await restoredPage("unreachable");
-  assert.deepEqual(requests, ["/api/jobs/d9c1f2409aa2"]);
-  assert.match(element("errBox").textContent, /may still be running/i);
-  assert.equal(element("go").disabled, false);
-  assert.equal(stored, "d9c1f2409aa2");
+test("refresh retries temporary status failures, then resumes the same running job", async () => {
+  const page = await restoredPage(["unreachable", "unreachable", "running"]);
+  assert.equal(page.element("go").disabled, true);
+  await page.element("f").listeners.submit({preventDefault() {}});
+  assert.deepEqual(page.requests, ["/api/jobs/d9c1f2409aa2"]);
+  await page.advance(); await page.advance();
+  assert.deepEqual(page.waits, [5000, 5000]);
+  assert.deepEqual(page.requests, [
+    ...Array(3).fill("/api/jobs/d9c1f2409aa2"), "/api/stream/d9c1f2409aa2",
+  ]);
+  assert.equal(page.element("go").disabled, true);
+  page.stream.listeners.done({data: '{"url":"/api/image/d9c1f2409aa2/chapter.png"}'});
+  assert.equal(page.element("finalBox").classList.contains("active"), true);
+  assert.equal(page.element("go").disabled, false);
+});
+
+test("refresh can restore a completed chapter after a temporary status failure", async () => {
+  const page = await restoredPage(["unreachable", "done"]);
+  assert.equal(page.element("go").disabled, true);
+  await page.advance();
+  assert.deepEqual(page.waits, [5000]);
+  assert.deepEqual(page.requests, Array(2).fill("/api/jobs/d9c1f2409aa2"));
+  assert.equal(page.element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+  assert.equal(page.element("go").disabled, false);
+});
+
+test("refresh gives up after bounded retries, without discarding the job ID", async () => {
+  const page = await restoredPage("unreachable");
+  assert.equal(page.element("go").disabled, true);
+  await page.advance(); await page.advance();
+  assert.deepEqual(page.waits, [5000, 5000]);
+  assert.deepEqual(page.requests, Array(3).fill("/api/jobs/d9c1f2409aa2"));
+  assert.match(page.element("errBox").textContent, /may still be running/i);
+  assert.equal(page.element("go").disabled, false);
+  assert.equal(page.stored, "d9c1f2409aa2");
 });
 
 test("an accepted render stores only its ID in the tab and a rejection preserves it", async () => {

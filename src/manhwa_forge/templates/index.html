@@ -234,11 +234,22 @@ async function restoreLastJob() {
   go.disabled = true;
   let watching = false;
   try {
-    const status = await jobStatus(id);
+    let status;
+    for (let attempt = 0; attempt <= initialStatusRetries; ++attempt) {
+      try { status = await jobStatus(id); } catch (_) {}
+      if (status) break;
+      if (attempt < initialStatusRetries) {
+        progress.classList.add("active");
+        pill.textContent = "checking render…";
+        await new Promise(resolve => setTimeout(resolve, recoveryIntervalMs));
+      }
+    }
     if (status === "missing") {
       forgetJob(id);
+      progress.classList.remove("active");
       return;
     }
+    if (!status) throw new Error("Job status unavailable");
     progress.classList.add("active");
     reset();
     if (status === "done") {
