@@ -84,6 +84,7 @@ function makeSlot(i) {
 }
 
 const recoveryIntervalMs = 5000;
+const reconnectGraceMs = 15000;
 const maxRecoveryRetries = 120;
 const initialStatusRetries = 2;
 const lastJobKey = "manhwa-forge:last-job";
@@ -150,20 +151,29 @@ form.addEventListener("submit", async (e) => {
 function watchJob(jobId) {
   let es;
   let terminal = false;
+  let reconnectTimer;
   try {
     es = new EventSource(`/api/stream/${jobId}`);
   } catch (_) {
     // The server has already accepted the render; recover without resubmitting.
     return recoverStatus();
   }
+  function clearReconnectTimer() {
+    if (reconnectTimer === undefined) return;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+  es.addEventListener("open", clearReconnectTimer);
   let total = 0, done = 0;
   es.addEventListener("script", (ev) => {
+    if (terminal) return;
     const d = JSON.parse(ev.data); total = d.n_panels;
     titleEl.textContent = d.title; synEl.textContent = d.synopsis; styleEl.textContent = d.style;
     scriptCard.style.display = "block";
     for (let i = 0; i < total; i++) grid.appendChild(makeSlot(i));
   });
   es.addEventListener("panel", (ev) => {
+    if (terminal) return;
     const d = JSON.parse(ev.data); done += 1;
     const slot = document.getElementById("slot-" + d.idx);
     if (slot) {
@@ -176,12 +186,12 @@ function watchJob(jobId) {
   es.addEventListener("done", (ev) => {
     if (terminal) return;
     const d = JSON.parse(ev.data);
-    terminal = true; es.close();
+    terminal = true; clearReconnectTimer(); es.close();
     showDone(d.url); go.disabled = false;
   });
   async function recoverStatus() {
     if (terminal) return;
-    terminal = true; es?.close();
+    terminal = true; clearReconnectTimer(); es?.close();
     try {
       let knownActive = false;
       // Lost replay history need not mean a lost render. Keep the UI attached
@@ -222,15 +232,20 @@ function watchJob(jobId) {
       let d;
       try { d = JSON.parse(ev.data); } catch (_) {}
       if (d) {
-        terminal = true; es.close();
+        terminal = true; clearReconnectTimer(); es.close();
         showError(d.message || "unknown error"); go.disabled = false;
         return;
       }
     }
-    // Let EventSource handle temporary reconnects. A permanently closed stream
-    // may have missed the last event, so fall back to the persisted state.
-    if (es.readyState !== EventSource.CLOSED) return;
-    await recoverStatus();
+    if (es.readyState === EventSource.CLOSED) {
+      await recoverStatus();
+      return;
+    }
+    // Let EventSource handle a short outage, but don't wait forever if the
+    // browser keeps retrying a progress endpoint that won't come back.
+    if (reconnectTimer === undefined) {
+      reconnectTimer = setTimeout(recoverStatus, reconnectGraceMs);
+    }
   });
 }
 

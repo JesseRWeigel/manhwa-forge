@@ -41,7 +41,8 @@ async function launch(status, nextStartError, {streamConstructionFails = false} 
     EventSource: FakeEventSource,
     sessionStorage: {setItem: (key, value) => saved.set(key, value)},
     AbortSignal,
-    setTimeout(fn, ms) { waits.push(ms); release = fn; },
+    setTimeout(fn, ms) { waits.push(ms); release = fn; return fn; },
+    clearTimeout(fn) { if (release === fn) release = undefined; },
     fetch: async url => {
       requests.push(url);
       if (url === "/api/generate") {
@@ -56,7 +57,7 @@ async function launch(status, nextStartError, {streamConstructionFails = false} 
     },
   });
   await element("f").listeners.submit({preventDefault() {}});
-  return {element, stream, requests, saved, waits, advance: async () => {
+  return {element, stream, requests, saved, waits, hasTimer: () => release !== undefined, advance: async () => {
     assert.equal(typeof release, "function");
     const ready = release; release = undefined; ready();
     await new Promise(setImmediate);
@@ -89,6 +90,49 @@ test("a reconnecting stream performs no fallback request", async () => {
   await stream.listeners.error({});
   assert.deepEqual(requests, ["/api/generate"]);
   assert.equal(element("go").disabled, true);
+});
+
+test("ongoing reconnect errors fall back to status once instead of locking generation", async () => {
+  const page = await launch("done");
+  const {stream, element, requests, waits} = page;
+  stream.readyState = 0;
+  await stream.listeners.error({});
+  await stream.listeners.error({});
+  assert.deepEqual(requests, ["/api/generate"]);
+  assert.deepEqual(waits, [15000]);
+  assert.equal(element("go").disabled, true);
+  await page.advance();
+  assert.equal(stream.readyState, 2);
+  assert.deepEqual(requests, ["/api/generate", "/api/jobs/d9c1f2409aa2"]);
+  assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+  assert.equal(element("go").disabled, false);
+});
+
+test("a reopened stream cancels fallback and keeps listening for completion", async () => {
+  const page = await launch("done");
+  const {stream, element, requests} = page;
+  stream.readyState = 0;
+  await stream.listeners.error({});
+  assert.equal(page.hasTimer(), true);
+  stream.readyState = 1;
+  stream.listeners.open({});
+  assert.equal(page.hasTimer(), false);
+  stream.listeners.done({data: '{"url":"/api/image/d9c1f2409aa2/chapter.png"}'});
+  assert.deepEqual(requests, ["/api/generate"]);
+  assert.equal(element("finalBox").classList.contains("active"), true);
+});
+
+test("a terminal render event cancels any pending reconnect fallback", async () => {
+  const page = await launch("done");
+  const {stream, element, requests} = page;
+  stream.readyState = 0;
+  await stream.listeners.error({});
+  assert.equal(page.hasTimer(), true);
+  await stream.listeners.error({data: '{"message":"render fixture failed"}'});
+  assert.equal(page.hasTimer(), false);
+  assert.deepEqual(requests, ["/api/generate"]);
+  assert.equal(element("errBox").textContent, "render fixture failed");
+  assert.equal(element("go").disabled, false);
 });
 
 test("an initially unreachable status can recover without a refresh or duplicate render", async () => {
