@@ -7,7 +7,7 @@ const { runInNewContext } = require("node:vm");
 const template = readFileSync(join(__dirname, "../src/manhwa_forge/templates/index.html"), "utf8");
 const script = template.match(/<script>([\s\S]*?)<\/script>/)[1];
 
-async function launch(status, nextStartError) {
+async function launch(status, nextStartError, {streamConstructionFails = false} = {}) {
   const elements = new Map();
   const requests = [];
   const saved = new Map();
@@ -29,7 +29,10 @@ async function launch(status, nextStartError) {
   let release;
   class FakeEventSource {
     static CLOSED = 2;
-    constructor() { stream = this; this.listeners = {}; this.readyState = 1; }
+    constructor() {
+      if (streamConstructionFails) throw new Error("SSE unavailable in this view");
+      stream = this; this.listeners = {}; this.readyState = 1;
+    }
     addEventListener(name, fn) { this.listeners[name] = fn; }
     close() { this.readyState = 2; }
   }
@@ -326,4 +329,21 @@ test("an accepted render stores only its ID in the tab and a rejection preserves
   stream.listeners.done({data: '{"url":"/api/image/d9c1f2409aa2/chapter.png"}'});
   await element("f").listeners.submit({preventDefault() {}});
   assert.deepEqual([...saved], [["manhwa-forge:last-job", "d9c1f2409aa2"]]);
+});
+
+test("a render is recovered by status when the event stream cannot be opened", async () => {
+  const {element, stream, requests, saved, waits, advance} =
+    await launch(["running", "done"], undefined, {streamConstructionFails: true});
+  await new Promise(setImmediate);
+  assert.equal(stream, undefined);
+  assert.equal(element("go").disabled, true);
+  assert.equal(saved.get("manhwa-forge:last-job"), "d9c1f2409aa2");
+  assert.equal(element("statusPill").textContent, "checking render…");
+  await element("f").listeners.submit({preventDefault() {}});
+  await advance();
+  assert.deepEqual(waits, [5000]);
+  assert.deepEqual(requests, ["/api/generate", "/api/jobs/d9c1f2409aa2", "/api/jobs/d9c1f2409aa2"]);
+  assert.equal(element("statusPill").textContent, "done");
+  assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+  assert.equal(element("go").disabled, false);
 });

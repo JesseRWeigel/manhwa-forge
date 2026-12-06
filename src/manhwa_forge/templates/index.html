@@ -148,7 +148,14 @@ form.addEventListener("submit", async (e) => {
 });
 
 function watchJob(jobId) {
-  const es = new EventSource(`/api/stream/${jobId}`);
+  let es;
+  let terminal = false;
+  try {
+    es = new EventSource(`/api/stream/${jobId}`);
+  } catch (_) {
+    // The server has already accepted the render; recover without resubmitting.
+    return recoverStatus();
+  }
   let total = 0, done = 0;
   es.addEventListener("script", (ev) => {
     const d = JSON.parse(ev.data); total = d.n_panels;
@@ -166,7 +173,6 @@ function watchJob(jobId) {
     }
     pill.textContent = `${done} / ${total}`;
   });
-  let terminal = false;
   es.addEventListener("done", (ev) => {
     if (terminal) return;
     const d = JSON.parse(ev.data);
@@ -175,7 +181,7 @@ function watchJob(jobId) {
   });
   async function recoverStatus() {
     if (terminal) return;
-    terminal = true; es.close();
+    terminal = true; es?.close();
     try {
       let knownActive = false;
       // Lost replay history need not mean a lost render. Keep the UI attached
