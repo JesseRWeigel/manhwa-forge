@@ -36,8 +36,21 @@ async function launch(status, nextStartError, {streamConstructionFails = false} 
     addEventListener(name, fn) { this.listeners[name] = fn; }
     close() { this.readyState = 2; }
   }
+  function node(tag) {
+    return {
+      tag, children: [],
+      appendChild(child) { this.children.push(child); },
+      removeChild(child) { this.children.splice(this.children.indexOf(child), 1); },
+      get firstChild() { return this.children[0]; },
+    };
+  }
+  const grid = node("div");
+  elements.set("grid", grid);
   runInNewContext(script, {
-    document: { getElementById: element },
+    document: {
+      getElementById: id => id.startsWith("slot-") ? grid.children.find(slot => slot.id === id) : element(id),
+      createElement: node,
+    },
     EventSource: FakeEventSource,
     sessionStorage: {setItem: (key, value) => saved.set(key, value)},
     AbortSignal,
@@ -120,6 +133,42 @@ test("a reopened stream cancels fallback and keeps listening for completion", as
   stream.listeners.done({data: '{"url":"/api/image/d9c1f2409aa2/chapter.png"}'});
   assert.deepEqual(requests, ["/api/generate"]);
   assert.equal(element("finalBox").classList.contains("active"), true);
+});
+
+test("replayed progress after reconnect does not duplicate panels or lose previews", async () => {
+  const {element, stream, requests, hasTimer} = await launch("done");
+  const event = (name, body) => stream.listeners[name]({data: JSON.stringify(body)});
+  const script = {title: "Fictional chapter", synopsis: "Synthetic", style: "ink", n_panels: 2};
+  const panel = idx => ({idx, url: `/api/image/d9c1f2409aa2/panels/panel_0${idx}.png`, total: 2});
+  const grid = element("grid");
+
+  event("script", script);
+  event("panel", panel(0));
+  assert.equal(element("statusPill").textContent, "1 / 2");
+  const existingSlot = grid.children[0];
+  const existingImage = existingSlot.children[1];
+
+  stream.readyState = 0;
+  await stream.listeners.error({});
+  assert.equal(hasTimer(), true);
+  stream.readyState = 1;
+  stream.listeners.open({});
+  assert.equal(hasTimer(), false);
+  // If a reconnect arrives without its resume cursor, the Flask endpoint
+  // emits the original script and panel again before the new panel.
+  event("script", script);
+  event("panel", panel(0));
+  assert.equal(grid.children.length, 2);
+  assert.equal(grid.children[0], existingSlot);
+  assert.deepEqual(existingSlot.children.slice(1), [existingImage]);
+  assert.equal(element("statusPill").textContent, "1 / 2");
+
+  event("panel", panel(1));
+  assert.equal(grid.children[1].children[1].src, panel(1).url);
+  assert.equal(element("statusPill").textContent, "2 / 2");
+  event("done", {url: "/api/image/d9c1f2409aa2/chapter.png"});
+  assert.equal(element("finalBox").classList.contains("active"), true);
+  assert.deepEqual(requests, ["/api/generate"]);
 });
 
 test("a terminal render event cancels any pending reconnect fallback", async () => {

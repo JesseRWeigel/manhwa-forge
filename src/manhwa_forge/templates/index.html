@@ -164,9 +164,11 @@ function watchJob(jobId) {
     reconnectTimer = undefined;
   }
   es.addEventListener("open", clearReconnectTimer);
-  let total = 0, done = 0;
+  let total = null;
+  const renderedPanels = new Set();
   es.addEventListener("script", (ev) => {
-    if (terminal) return;
+    // A reconnect without its resume cursor replays the same script and panels.
+    if (terminal || total !== null) return;
     const d = JSON.parse(ev.data); total = d.n_panels;
     titleEl.textContent = d.title; synEl.textContent = d.synopsis; styleEl.textContent = d.style;
     scriptCard.style.display = "block";
@@ -174,14 +176,14 @@ function watchJob(jobId) {
   });
   es.addEventListener("panel", (ev) => {
     if (terminal) return;
-    const d = JSON.parse(ev.data); done += 1;
+    const d = JSON.parse(ev.data);
     const slot = document.getElementById("slot-" + d.idx);
-    if (slot) {
-      const img = document.createElement("img");
-      img.src = d.url; img.alt = d.dialogue || d.caption || ("panel " + d.idx);
-      slot.appendChild(img);
-    }
-    pill.textContent = `${done} / ${total}`;
+    if (!slot || renderedPanels.has(d.idx)) return;
+    const img = document.createElement("img");
+    img.src = d.url; img.alt = d.dialogue || d.caption || ("panel " + d.idx);
+    slot.appendChild(img);
+    renderedPanels.add(d.idx);
+    pill.textContent = `${renderedPanels.size} / ${total}`;
   });
   es.addEventListener("done", (ev) => {
     if (terminal) return;
