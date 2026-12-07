@@ -59,6 +59,7 @@ footer{color:var(--mu);font-size:12px;text-align:center;margin-top:48px}
   </div>
   <div class="grid" id="grid"></div>
   <div class="err" id="errBox"></div>
+  <button id="checkStatus" type="button" hidden>Check render status</button>
   <div class="final" id="finalBox"><strong>Chapter complete.</strong><br/>
     <a id="finalLink" href="#" target="_blank" rel="noopener">View full chapter →</a></div>
 </section>
@@ -69,8 +70,21 @@ const $ = (id) => document.getElementById(id);
 const form = $("f"), go = $("go"), progress = $("progress"), scriptCard = $("scriptCard");
 const titleEl = $("title"), synEl = $("synopsis"), styleEl = $("styleLabel"), pill = $("statusPill");
 const grid = $("grid"), errBox = $("errBox"), finalBox = $("finalBox"), finalLink = $("finalLink");
+const checkStatus = $("checkStatus");
+let jobToCheck;
+
+function stopStatusRetry() {
+  jobToCheck = undefined;
+  checkStatus.hidden = true;
+}
+function showDisconnected(id, message) {
+  jobToCheck = id;
+  checkStatus.hidden = false;
+  showError(message, "disconnected");
+}
 
 function reset() {
+  stopStatusRetry();
   scriptCard.style.display = "none";
   while (grid.firstChild) grid.removeChild(grid.firstChild);
   errBox.classList.remove("active"); errBox.textContent = "";
@@ -107,6 +121,9 @@ function forgetJob(id) {
   } catch (_) {}
 }
 function showDone(url) {
+  stopStatusRetry();
+  errBox.classList.remove("active"); errBox.textContent = "";
+  pill.classList.remove("er");
   pill.textContent = "done"; pill.classList.add("ok");
   finalLink.href = url; finalBox.classList.add("active");
 }
@@ -125,6 +142,32 @@ async function jobStatus(jobId) {
   return r.ok ? (await r.json()).status : null;
 }
 const chapterUrl = (jobId) => `/api/image/${encodeURIComponent(jobId)}/chapter.png`;
+
+checkStatus.addEventListener("click", async () => {
+  if (!jobToCheck || go.disabled) return;
+  const id = jobToCheck;
+  go.disabled = checkStatus.disabled = true;
+  try {
+    let status;
+    try { status = await jobStatus(id); } catch (_) {}
+    if (status === "done") {
+      showDone(chapterUrl(id));
+    } else if (status === "error" || status === "interrupted") {
+      stopStatusRetry();
+      showFailedJob(status);
+    } else if (status === "missing") {
+      forgetJob(id);
+      stopStatusRetry();
+      showError("This render is no longer available.");
+    } else if (status === "pending" || status === "running") {
+      showDisconnected(id, "The chapter is still rendering. Check again in a moment.");
+    } else {
+      showDisconnected(id, "Render status is unavailable. The job may still be running.");
+    }
+  } finally {
+    go.disabled = checkStatus.disabled = false;
+  }
+});
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -213,7 +256,8 @@ function watchJob(jobId) {
         }
         if (status === "missing") {
           forgetJob(jobId);
-          break;
+          showError("This render is no longer available.");
+          return;
         }
         if (status === "pending" || status === "running") knownActive = true;
         // Give an initially unavailable status a short grace period. A known
@@ -225,7 +269,7 @@ function watchJob(jobId) {
     } finally {
       go.disabled = false;
     }
-    showError("Progress connection closed. The job may still be running.", "disconnected");
+    showDisconnected(jobId, "Progress connection closed. The job may still be running.");
   }
   es.addEventListener("progress-expired", recoverStatus);
   es.addEventListener("error", async (ev) => {
@@ -294,7 +338,7 @@ async function restoreLastJob() {
     if (!watching) go.disabled = false;
   }
   progress.classList.add("active");
-  showError("Could not restore progress. The job may still be running.", "disconnected");
+  showDisconnected(id, "Could not restore progress. The job may still be running.");
 }
 void restoreLastJob();
 </script>

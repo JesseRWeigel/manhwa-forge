@@ -440,3 +440,48 @@ test("a render is recovered by status when the event stream cannot be opened", a
   assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
   assert.equal(element("go").disabled, false);
 });
+
+test("check status recovers a disconnected job without generating or reloading", async () => {
+  assert.match(template, /<button id="checkStatus"[^>]*type="button"[^>]*hidden/);
+  const {element, stream, requests, advance} = await launch(
+    ["unreachable", "unreachable", "unreachable", "running", "done"]
+  );
+  stream.listeners.script({data: '{"n_panels":1}'});
+  stream.listeners.panel({data: '{"idx":0,"url":"/synthetic-panel.png"}'});
+  const preview = element("grid").firstChild.children[1];
+  stream.close();
+  const recovery = stream.listeners.error({});
+  await new Promise(setImmediate);
+  await advance(); await advance(); await recovery;
+  const retry = element("checkStatus");
+  assert.equal(retry.hidden, false);
+
+  const checking = retry.listeners.click();
+  await retry.listeners.click();
+  await element("f").listeners.submit({preventDefault() {}});
+  await checking;
+  assert.match(element("errBox").textContent, /still rendering/i);
+  assert.equal(retry.hidden, false);
+  await retry.listeners.click();
+  assert.equal(retry.hidden, true);
+  assert.equal(element("grid").firstChild.children[1], preview);
+  assert.equal(element("errBox").classList.contains("active"), false);
+  assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+  assert.equal(element("go").disabled, false);
+  assert.deepEqual(requests, ["/api/generate", ...Array(5).fill("/api/jobs/d9c1f2409aa2")]);
+});
+
+test("status retry stops when the disconnected job has been removed", async () => {
+  const {element, stream, requests, advance} = await launch(
+    ["unreachable", "unreachable", "unreachable", "missing"]
+  );
+  stream.close();
+  const recovery = stream.listeners.error({});
+  await new Promise(setImmediate);
+  await advance(); await advance(); await recovery;
+  await element("checkStatus").listeners.click();
+  assert.equal(element("checkStatus").hidden, true);
+  assert.match(element("errBox").textContent, /no longer available/i);
+  assert.equal(element("finalBox").classList.contains("active"), false);
+  assert.deepEqual(requests, ["/api/generate", ...Array(4).fill("/api/jobs/d9c1f2409aa2")]);
+});
