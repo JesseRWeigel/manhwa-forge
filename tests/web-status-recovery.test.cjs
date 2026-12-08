@@ -24,6 +24,7 @@ async function launch(status, nextStartError, {streamConstructionFails = false} 
   }
   let stream;
   let starts = 0;
+  const startStates = [];
   let lookups = 0;
   const waits = [];
   let release;
@@ -59,6 +60,7 @@ async function launch(status, nextStartError, {streamConstructionFails = false} 
     fetch: async url => {
       requests.push(url);
       if (url === "/api/generate") {
+        startStates.push(element("statusPill").textContent);
         if (++starts > 1 && nextStartError) {
           return {ok: false, json: async () => ({error: nextStartError})};
         }
@@ -70,7 +72,7 @@ async function launch(status, nextStartError, {streamConstructionFails = false} 
     },
   });
   await element("f").listeners.submit({preventDefault() {}});
-  return {element, stream, requests, saved, waits, hasTimer: () => release !== undefined, advance: async () => {
+  return {element, stream, requests, saved, waits, startStates, hasTimer: () => release !== undefined, advance: async () => {
     assert.equal(typeof release, "function");
     const ready = release; release = undefined; ready();
     await new Promise(setImmediate);
@@ -222,12 +224,14 @@ test("a structured render error is shown directly without a status lookup", asyn
 });
 
 test("a rejected new render keeps the preceding chapter available", async () => {
-  const {element, stream} = await launch("done", "A render is already running.");
+  const {element, stream, startStates} = await launch("done", "A render is already running.");
   stream.listeners.done({data: '{"url":"/api/image/previous/chapter.png"}'});
   await element("f").listeners.submit({preventDefault() {}});
   assert.equal(element("finalBox").classList.contains("active"), true);
   assert.equal(element("finalLink").href, "/api/image/previous/chapter.png");
+  assert.deepEqual(startStates, ["starting render…", "starting render…"]);
   assert.equal(element("statusPill").textContent, "done");
+  assert.equal(element("statusPill").classList.contains("ok"), true);
   assert.match(element("errBox").textContent, /already running/);
   assert.equal(element("go").disabled, false);
 });
@@ -522,4 +526,11 @@ test("manual status check stops without offering a link when the output is unava
   assert.equal(element("checkStatus").hidden, true);
   assert.equal(element("finalBox").classList.contains("active"), false);
   assert.deepEqual(requests, ["/api/generate", ...Array(4).fill("/api/jobs/d9c1f2409aa2")]);
+});
+
+test("the first submit immediately reports that the render is starting", async () => {
+  const {element, startStates} = await launch("done");
+  assert.deepEqual(startStates, ["starting render…"]);
+  assert.equal(element("statusPill").textContent, "rendering…");
+  assert.equal(element("scriptCard").style.display, "none");
 });
