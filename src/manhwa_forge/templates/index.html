@@ -131,7 +131,12 @@ function showError(message, label = "error") {
   errBox.textContent = message; errBox.classList.add("active");
   pill.textContent = label; pill.classList.add("er");
 }
+const isFailedJob = status => ["interrupted", "error", "output_missing"].includes(status);
 function showFailedJob(status) {
+  if (status === "output_missing") {
+    showError("The chapter file is no longer available.", "unavailable");
+    return;
+  }
   showError(status === "interrupted" ? "The render was interrupted." : "The render failed.");
 }
 async function jobStatus(jobId) {
@@ -152,7 +157,7 @@ checkStatus.addEventListener("click", async () => {
     try { status = await jobStatus(id); } catch (_) {}
     if (status === "done") {
       showDone(chapterUrl(id));
-    } else if (status === "error" || status === "interrupted") {
+    } else if (isFailedJob(status)) {
       stopStatusRetry();
       showFailedJob(status);
     } else if (status === "missing") {
@@ -250,7 +255,7 @@ function watchJob(jobId) {
           showDone(chapterUrl(jobId));
           return;
         }
-        if (status === "interrupted" || status === "error") {
+        if (isFailedJob(status)) {
           showFailedJob(status);
           return;
         }
@@ -323,7 +328,7 @@ async function restoreLastJob() {
       showDone(chapterUrl(id));
       return;
     }
-    if (status === "interrupted" || status === "error") {
+    if (isFailedJob(status)) {
       showFailedJob(status);
       return;
     }

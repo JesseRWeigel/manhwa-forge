@@ -40,6 +40,9 @@ def test_running_and_terminal_metadata_across_instances(tmp_path):
         job.set_status("running")
         started.set()
         assert finish.wait(2)
+        folder = root / job.id
+        folder.mkdir()
+        (folder / "chapter.png").write_bytes(b"synthetic chapter")
         job.set_status("done")
         closed.set()
 
@@ -291,3 +294,41 @@ def test_recent_progress_is_bounded_without_losing_finished_chapters(tmp_path, m
     assert client.get(f"/api/jobs/{ids[0]}").get_json()["status"] == "done"
     assert client.get(f"/api/image/{ids[0]}/chapter.png").data == b"synthetic chapter"
     assert b"event: done" in client.get(f"/api/stream/{ids[-1]}").data
+
+
+def test_completed_status_reports_missing_chapter_without_erasing_completion(tmp_path, monkeypatch):
+    class InlineWorker:
+        def __init__(self, *, target, **kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    def finish(job, root):
+        job.set_status("running")
+        folder = root / job.id
+        folder.mkdir()
+        (folder / "chapter.png").write_bytes(b"synthetic chapter")
+        job.set_status("done")
+
+    monkeypatch.setattr(web.threading, "Thread", InlineWorker)
+    app = web.create_app(tmp_path)
+    app.config["RUN_JOB"] = finish
+    result = app.test_client().post("/api/generate", json={"idea": "fake"})
+    job_id = result.get_json()["job_id"]
+    path = tmp_path / job_id / "chapter.png"
+    moved = tmp_path / job_id / "archived.png"
+    client = web.create_app(tmp_path).test_client()
+    status = f"/api/jobs/{job_id}"
+    image = f"/api/image/{job_id}/chapter.png"
+
+    assert client.get(status).get_json()["status"] == "done"
+    assert client.get(image).data == b"synthetic chapter"
+    path.rename(moved)
+    assert client.get(image).status_code == 404
+    response = client.get(status)
+    assert response.get_json() == {"job_id": job_id, "status": "output_missing"}
+    assert response.headers["Cache-Control"] == "no-store"
+    moved.rename(path)
+    assert client.get(status).get_json()["status"] == "done"
+    assert client.get(image).data == b"synthetic chapter"

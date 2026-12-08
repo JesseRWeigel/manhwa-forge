@@ -485,3 +485,41 @@ test("status retry stops when the disconnected job has been removed", async () =
   assert.equal(element("finalBox").classList.contains("active"), false);
   assert.deepEqual(requests, ["/api/generate", ...Array(4).fill("/api/jobs/d9c1f2409aa2")]);
 });
+
+test("refresh does not offer a broken chapter link for an unavailable output", async () => {
+  const {element, requests, stored} = await restoredPage("output_missing");
+  assert.equal(element("statusPill").textContent, "unavailable");
+  assert.match(element("errBox").textContent, /chapter file is no longer available/i);
+  assert.equal(element("finalBox").classList.contains("active"), false);
+  assert.equal(element("go").disabled, false);
+  assert.equal(stored, "d9c1f2409aa2");
+  assert.deepEqual(requests, ["/api/jobs/d9c1f2409aa2"]);
+});
+
+test("disconnected progress stops checking once the completed output is unavailable", async () => {
+  const {element, stream, requests} = await launch("output_missing");
+  stream.close();
+  const recovery = stream.listeners.error({});
+  await new Promise(setImmediate);
+  assert.equal(element("statusPill").textContent, "unavailable");
+  await recovery;
+  assert.equal(element("checkStatus").hidden, true);
+  assert.equal(element("finalBox").classList.contains("active"), false);
+  assert.equal(element("go").disabled, false);
+  assert.deepEqual(requests, ["/api/generate", "/api/jobs/d9c1f2409aa2"]);
+});
+
+test("manual status check stops without offering a link when the output is unavailable", async () => {
+  const {element, stream, requests, advance} = await launch(
+    ["unreachable", "unreachable", "unreachable", "output_missing"]
+  );
+  stream.close();
+  const recovery = stream.listeners.error({});
+  await new Promise(setImmediate);
+  await advance(); await advance(); await recovery;
+  await element("checkStatus").listeners.click();
+  assert.equal(element("statusPill").textContent, "unavailable");
+  assert.equal(element("checkStatus").hidden, true);
+  assert.equal(element("finalBox").classList.contains("active"), false);
+  assert.deepEqual(requests, ["/api/generate", ...Array(4).fill("/api/jobs/d9c1f2409aa2")]);
+});

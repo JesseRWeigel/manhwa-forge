@@ -272,6 +272,15 @@ def create_app(out_root: Path | None = None) -> Flask:
             return jsonify(error="Job status unavailable"), 503
         if status is None:
             return jsonify(error="unknown job_id"), 404
+        # A completed record can outlive its chapter if the outputs folder
+        # is cleaned up or moved. Report availability without rewriting history.
+        if status == "done":
+            try:
+                if not (root / job_id / "chapter.png").is_file():
+                    status = "output_missing"
+            except OSError:
+                app.logger.exception("Could not check completed chapter availability")
+                return jsonify(error="Job status unavailable"), 503
         response = jsonify(job_id=job_id, status=status)
         response.headers["Cache-Control"] = "no-store"
         return response
