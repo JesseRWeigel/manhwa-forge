@@ -5,13 +5,30 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import click
+from pydantic import ValidationError
 from requests import RequestException
 
 from .layout import MAX_WIDTH
+from .models import ChapterScript
 from .pipeline import generate_chapter
 from .render import ErnieClient, InvalidPanelImageError
 
 MAX_COMPOSE_PIXELS = 100_000_000
+
+
+def _read_saved_script(script_path: Path) -> tuple[ChapterScript, bytes]:
+    """Read a saved UTF-8 script and identify malformed input for the caller."""
+    try:
+        script_bytes = script_path.read_bytes()
+        script = ChapterScript.model_validate_json(script_bytes.decode("utf-8"))
+    except (OSError, UnicodeError) as error:
+        raise click.ClickException(f"Could not read saved script {script_path}: {error}") from error
+    except ValidationError as error:
+        first = error.errors(include_input=False, include_url=False)[0]
+        field = ".".join(str(part) for part in first["loc"])
+        detail = f"{field}: {first['msg']}" if field else first["msg"]
+        raise click.ClickException(f"Could not read saved script {script_path}: {detail}") from error
+    return script, script_bytes
 
 
 @click.group()
@@ -44,23 +61,12 @@ def generate(idea: str, panels: int, style: str | None, out_dir: Path, seed: int
 @click.option("--seed", default=42, show_default=True, type=int)
 def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
     """Render panels + composite from an already-written script.json."""
-    from .models import ChapterScript
     from .prompts import build_panel_prompt, size_for_framing
     from .layout import compose_webtoon
     import time
     from PIL import Image
-    from pydantic import ValidationError
 
-    try:
-        script_bytes = script_path.read_bytes()
-        script = ChapterScript.model_validate_json(script_bytes.decode("utf-8"))
-    except (OSError, UnicodeError) as error:
-        raise click.ClickException(f"Could not read saved script {script_path}: {error}") from error
-    except ValidationError as error:
-        first = error.errors(include_input=False, include_url=False)[0]
-        field = ".".join(str(part) for part in first["loc"])
-        detail = f"{field}: {first['msg']}" if field else first["msg"]
-        raise click.ClickException(f"Could not read saved script {script_path}: {detail}") from error
+    script, script_bytes = _read_saved_script(script_path)
     if not script.panels:
         raise click.ClickException("Script must contain at least one panel")
     seen_indices: set[int] = set()
@@ -154,7 +160,6 @@ def compose(
     from PIL import Image
 
     from .layout import ChapterSizeError, compose_webtoon
-    from .models import ChapterScript
 
     if bool(panels) == (script_path is not None):
         raise click.UsageError("Provide either --script or panel paths, not both")
@@ -162,7 +167,7 @@ def compose(
         raise click.BadParameter("Destination must end in .png", param_hint="--out")
     try:
         if script_path is not None:
-            script = ChapterScript.model_validate_json(script_path.read_text(encoding="utf-8"))
+            script, _ = _read_saved_script(script_path)
             indices = [beat.idx for beat in script.panels]
             if not indices:
                 raise click.ClickException("Script must contain at least one panel")
