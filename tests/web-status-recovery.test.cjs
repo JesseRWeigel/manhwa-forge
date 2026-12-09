@@ -448,7 +448,7 @@ test("a render is recovered by status when the event stream cannot be opened", a
 test("check status recovers a disconnected job without generating or reloading", async () => {
   assert.match(template, /<button id="checkStatus"[^>]*type="button"[^>]*hidden/);
   const {element, stream, requests, advance} = await launch(
-    ["unreachable", "unreachable", "unreachable", "running", "done"]
+    ["unreachable", "unreachable", "unreachable", "running", "unreachable", "done"]
   );
   stream.listeners.script({data: '{"n_panels":1}'});
   stream.listeners.panel({data: '{"idx":0,"url":"/synthetic-panel.png"}'});
@@ -463,16 +463,39 @@ test("check status recovers a disconnected job without generating or reloading",
   const checking = retry.listeners.click();
   await retry.listeners.click();
   await element("f").listeners.submit({preventDefault() {}});
-  await checking;
-  assert.match(element("errBox").textContent, /still rendering/i);
-  assert.equal(retry.hidden, false);
-  await retry.listeners.click();
+  await new Promise(setImmediate);
+  assert.equal(element("go").disabled, true);
+  assert.equal(retry.hidden, true);
+  await advance(); await advance(); await checking;
   assert.equal(retry.hidden, true);
   assert.equal(element("grid").firstChild.children[1], preview);
   assert.equal(element("errBox").classList.contains("active"), false);
   assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
   assert.equal(element("go").disabled, false);
-  assert.deepEqual(requests, ["/api/generate", ...Array(5).fill("/api/jobs/d9c1f2409aa2")]);
+  assert.deepEqual(requests, ["/api/generate", ...Array(6).fill("/api/jobs/d9c1f2409aa2")]);
+});
+
+test("manual following remains bounded and offers another check if the job is still active", async () => {
+  const {element, stream, requests, advance} = await launch(
+    ["unreachable", "unreachable", "unreachable", "pending", "running"]
+  );
+  stream.close();
+  const recovery = stream.listeners.error({});
+  await new Promise(setImmediate);
+  await advance(); await advance(); await recovery;
+
+  const retry = element("checkStatus");
+  const checking = retry.listeners.click();
+  await new Promise(setImmediate);
+  for (let i = 0; i < 120; ++i) await advance();
+  await checking;
+
+  assert.equal(retry.hidden, false);
+  assert.equal(retry.disabled, false);
+  assert.equal(element("go").disabled, false);
+  assert.equal(element("statusPill").textContent, "disconnected");
+  assert.match(element("errBox").textContent, /may still be running/i);
+  assert.deepEqual(requests, ["/api/generate", ...Array(124).fill("/api/jobs/d9c1f2409aa2")]);
 });
 
 test("status retry stops when the disconnected job has been removed", async () => {

@@ -150,6 +150,40 @@ async function jobStatus(jobId) {
 }
 const chapterUrl = (jobId) => `/api/image/${encodeURIComponent(jobId)}/chapter.png`;
 
+// Follow the accepted job through a bounded status window without clearing
+// existing previews or starting a new generation.
+async function followJobStatus(jobId, status) {
+  let knownActive = false;
+  for (let attempt = 0; attempt <= maxRecoveryRetries; ++attempt) {
+    if (attempt > 0 || status === undefined) {
+      status = undefined;
+      try { status = await jobStatus(jobId); } catch (_) {
+        // A failed lookup is not evidence that the worker stopped.
+      }
+    }
+    if (status === "done") {
+      showDone(chapterUrl(jobId));
+      return;
+    }
+    if (isFailedJob(status)) {
+      showFailedJob(status);
+      return;
+    }
+    if (status === "missing") {
+      forgetJob(jobId);
+      showError("This render is no longer available.");
+      return;
+    }
+    if (status === "pending" || status === "running") knownActive = true;
+    // Give an initially unavailable status a short grace period. A known
+    // active job keeps the existing, longer recovery window.
+    if (attempt === maxRecoveryRetries || (!knownActive && attempt >= initialStatusRetries)) break;
+    pill.textContent = "checking render…";
+    await new Promise(resolve => setTimeout(resolve, recoveryIntervalMs));
+  }
+  showDisconnected(jobId, "Progress connection closed. The job may still be running.");
+}
+
 checkStatus.addEventListener("click", async () => {
   if (!jobToCheck || go.disabled) return;
   const id = jobToCheck;
@@ -167,7 +201,10 @@ checkStatus.addEventListener("click", async () => {
       stopStatusRetry();
       showError("This render is no longer available.");
     } else if (status === "pending" || status === "running") {
-      showDisconnected(id, "The chapter is still rendering. Check again in a moment.");
+      stopStatusRetry();
+      errBox.classList.remove("active"); errBox.textContent = "";
+      pill.classList.remove("er");
+      await followJobStatus(id, status);
     } else {
       showDisconnected(id, "Render status is unavailable. The job may still be running.");
     }
@@ -257,38 +294,10 @@ function watchJob(jobId) {
     if (terminal) return;
     terminal = true; clearReconnectTimer(); es?.close();
     try {
-      let knownActive = false;
-      // Lost replay history need not mean a lost render. Keep the UI attached
-      // to the saved job without starting another worker.
-      for (let attempt = 0; attempt <= maxRecoveryRetries; ++attempt) {
-        let status;
-        try { status = await jobStatus(jobId); } catch (_) {
-          // A failed lookup is not evidence that the worker stopped.
-        }
-        if (status === "done") {
-          showDone(chapterUrl(jobId));
-          return;
-        }
-        if (isFailedJob(status)) {
-          showFailedJob(status);
-          return;
-        }
-        if (status === "missing") {
-          forgetJob(jobId);
-          showError("This render is no longer available.");
-          return;
-        }
-        if (status === "pending" || status === "running") knownActive = true;
-        // Give an initially unavailable status a short grace period. A known
-        // active job keeps the existing, longer recovery window.
-        if (attempt === maxRecoveryRetries || (!knownActive && attempt >= initialStatusRetries)) break;
-        pill.textContent = "checking render…";
-        await new Promise(resolve => setTimeout(resolve, recoveryIntervalMs));
-      }
+      await followJobStatus(jobId);
     } finally {
       go.disabled = false;
     }
-    showDisconnected(jobId, "Progress connection closed. The job may still be running.");
   }
   es.addEventListener("progress-expired", recoverStatus);
   es.addEventListener("error", async (ev) => {
