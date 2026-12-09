@@ -263,3 +263,31 @@ def test_compose_explains_invalid_saved_script_without_touching_previous_export(
     assert "Traceback" not in result.output
     assert output.read_bytes() == previous
     assert script.read_bytes() == content
+
+
+
+@pytest.mark.parametrize(("width", "title"), [
+    (420, "The Long Road to the Forgotten Village"),
+    (96, "The Long Road to the Forgotten Village"),
+    (420, "The Long Road\nto the Forgotten Village"),
+])
+def test_compose_keeps_visible_title_ink_inside_banner(tmp_path, width, title):
+    from PIL import ImageChops
+
+    panel, output = tmp_path / "panel.png", tmp_path / "chapter.png"
+    Image.new("RGB", (480, 24), "red").save(panel)
+    result = CliRunner().invoke(cli, [
+        "compose", "--out", str(output), "--max-width", str(width), "--title", title, str(panel),
+    ])
+
+    assert result.exit_code == 0, result.output
+    with Image.open(output) as chapter:
+        assert chapter.width == width
+        assert chapter.getpixel((0, 140 + GUTTER_PX)) == (255, 0, 0)
+        banner = chapter.crop((0, 0, width, 140))
+        letter_bounds = ImageChops.difference(banner, Image.new("RGB", banner.size, (30, 30, 36))).getbbox()
+        assert letter_bounds is not None
+        left, top, right, bottom = letter_bounds
+        assert 4 <= left < right <= width - 4
+        assert 12 <= top < bottom <= 128
+        assert abs(left - (width - right)) <= 4
