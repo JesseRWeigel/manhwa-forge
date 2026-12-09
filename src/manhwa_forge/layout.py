@@ -135,11 +135,50 @@ def _draw_title(canvas: Image.Image, title: str, width: int, height: int) -> Non
             continue
     if font is None:
         font = ImageFont.load_default()
-    # center
-    bbox = draw.textbbox((0, 0), title, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    title = " ".join(title.split())
+    available_width = width - 2 * min(24, max(4, width // 12))
+    if not title or available_width <= 0:
+        return
+
+    def bounds(text: str) -> tuple[int, int, int, int]:
+        return draw.textbbox((0, 0), text, font=font)
+
+    def fits(bbox: tuple[int, int, int, int]) -> bool:
+        x, y, right, bottom = bbox
+        return right - x <= available_width and bottom - y <= height - 24
+
+    bbox = bounds(title)
+    if isinstance(font, ImageFont.FreeTypeFont):
+        for size in (48, 40, 32, 24, 18, 14):
+            if fits(bbox):
+                break
+            if size >= font.size:
+                continue
+            font = font.font_variant(size=size)
+            bbox = bounds(title)
+
+    if not fits(bbox):
+        # Keep a readable size on narrow output instead of shrinking without
+        # limit. Only the banner is abbreviated, not the script or manifest.
+        suffix = "..."
+        if not fits(bounds(suffix)):
+            return
+        shortened = suffix
+        lo, hi = 1, len(title) - 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            candidate = title[:mid].rstrip() + suffix
+            if fits(bounds(candidate)):
+                shortened = candidate
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        title = shortened
+        bbox = bounds(title)
+
+    x, y, right, bottom = bbox
     draw.text(
-        ((width - tw) // 2, (height - th) // 2 - 8),
+        ((width - (right - x)) // 2 - x, (height - (bottom - y)) // 2 - y),
         title,
         fill=(245, 240, 220),
         font=font,
