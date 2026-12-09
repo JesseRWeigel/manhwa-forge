@@ -239,3 +239,31 @@ def test_render_script_rejects_output_collisions_before_rendering(
     assert result.exit_code == 1, result.output
     assert expected in result.output
     assert previous.read_bytes() == b"previous output"
+
+
+@pytest.mark.parametrize("collision", ["chapter.png", "panels/panel_07.png", "script.json"])
+def test_render_script_rechecks_destinations_before_publishing(tmp_path, monkeypatch, collision):
+    out = tmp_path / "new-render"
+    panels = out / "panels"
+    panels.mkdir(parents=True)
+    previous = panels / "panel_04.png"
+    Image.new("RGB", (8, 8), "blue").save(previous)
+    saved_panel = previous.read_bytes()
+    blocker = out / collision
+
+    def generate(_client, _prompt, _height, _width, *, seed):
+        if seed == 49:
+            blocker.mkdir()
+        with BytesIO() as buffer:
+            Image.new("RGB", (8, 8), "red").save(buffer, format="PNG")
+            return buffer.getvalue()
+
+    monkeypatch.setattr(ErnieClient, "health", lambda *_: {})
+    monkeypatch.setattr(ErnieClient, "generate", generate)
+    result, _ = invoke_render(tmp_path, [4, 7])
+
+    assert result.exit_code == 1, result.output
+    assert previous.read_bytes() == saved_panel
+    assert f"{blocker} is a directory" in result.output
+    assert blocker.is_dir()
+    assert not list(out.glob(".render-*"))
