@@ -2,6 +2,7 @@
 
 from click.testing import CliRunner
 from PIL import Image
+import pytest
 
 from manhwa_forge.cli import cli
 from manhwa_forge.layout import GUTTER_PX
@@ -238,3 +239,27 @@ def test_compose_max_width_does_not_upscale_all_panels(tmp_path):
     assert result.exit_code == 0, result.output
     with Image.open(output) as chapter:
         assert chapter.size == (80, 10 + 2 * GUTTER_PX)
+
+
+@pytest.mark.parametrize(("content", "detail"), [
+    (b'{"title":', "Invalid JSON"),
+    (b'{"title":"Saved chapter","synopsis":"","style":"","panels":[{}]}', "panels.0.idx"),
+    (b"\xff\xfe", "utf-8"),
+])
+def test_compose_explains_invalid_saved_script_without_touching_previous_export(
+    tmp_path, content, detail,
+):
+    script = tmp_path / "script.json"
+    script.write_bytes(content)
+    output = tmp_path / "export.png"
+    Image.new("RGB", (8, 4)).save(output)
+    previous = output.read_bytes()
+
+    result = CliRunner().invoke(cli, ["compose", "--script", str(script), "--out", str(output)])
+
+    assert result.exit_code == 1
+    assert f"Could not read saved script {script}" in result.output
+    assert detail in result.output
+    assert "Traceback" not in result.output
+    assert output.read_bytes() == previous
+    assert script.read_bytes() == content
