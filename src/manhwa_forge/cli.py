@@ -78,13 +78,16 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
     saved_script = out_dir / "script.json"
     final = out_dir / "chapter.png"
     panels_dir = out_dir / "panels"
-    # Check predictable type collisions before rendering or moving any panels.
-    if (panels_dir.exists() or panels_dir.is_symlink()) and not panels_dir.is_dir():
-        raise click.ClickException(f"Could not save render: {panels_dir} is not a directory")
     destinations = [saved_script, final, *(panels_dir / f"panel_{beat.idx:02d}.png" for beat in script.panels)]
-    for path in destinations:
-        if path.is_dir():
-            raise click.ClickException(f"Could not save render: {path} is a directory")
+
+    def check_destinations() -> None:
+        if (panels_dir.exists() or panels_dir.is_symlink()) and not panels_dir.is_dir():
+            raise click.ClickException(f"Could not save render: {panels_dir} is not a directory")
+        for path in destinations:
+            if path.is_dir():
+                raise click.ClickException(f"Could not save render: {path} is a directory")
+
+    check_destinations()
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -129,7 +132,9 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
         except (OSError, ValueError, Image.DecompressionBombError) as error:
             raise click.ClickException(f"Could not compose chapter: {error}") from error
 
+        # The destination may have changed while the renderer was working.
         try:
+            check_destinations()
             panels_dir.mkdir(exist_ok=True)
             for panel in panel_paths:
                 panel.replace(panels_dir / panel.name)
