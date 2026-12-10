@@ -267,3 +267,48 @@ def test_render_script_rechecks_destinations_before_publishing(tmp_path, monkeyp
     assert f"{blocker} is a directory" in result.output
     assert blocker.is_dir()
     assert not list(out.glob(".render-*"))
+
+
+@pytest.mark.parametrize("edit", ["unchanged", "changed", "removed"])
+def test_render_in_place_checks_that_the_local_script_is_still_current(tmp_path, monkeypatch, edit):
+    out = tmp_path / "work"
+    (out / "panels").mkdir(parents=True)
+    script = out / "script.json"
+    original = json.dumps({
+        "title": "Original", "synopsis": "A test", "style": "ink",
+        "panels": [{"idx": 4, "description": "Original panel"}],
+    }).encode()
+    script.write_bytes(original)
+    edited = original.replace(b"Original", b"New")
+    panel = out / "panels/panel_04.png"
+    chapter = out / "chapter.png"
+    for path in (panel, chapter):
+        Image.new("RGB", (8, 8), "blue").save(path)
+    prior = {path: path.read_bytes() for path in (panel, chapter)}
+
+    def generate(*args, **kwargs):
+        if edit == "changed":
+            script.write_bytes(edited)
+        elif edit == "removed":
+            script.unlink()
+        with BytesIO() as buffer:
+            Image.new("RGB", (8, 8), "red").save(buffer, format="PNG")
+            return buffer.getvalue()
+
+    monkeypatch.setattr(ErnieClient, "health", lambda *_: {})
+    monkeypatch.setattr(ErnieClient, "generate", generate)
+    result = CliRunner().invoke(cli.cli, ["render-script", "--script", str(script), "--out", str(out)])
+
+    if edit == "unchanged":
+        assert result.exit_code == 0, result.output
+        assert all(path.read_bytes() != data for path, data in prior.items())
+        assert script.read_bytes() == original
+    else:
+        assert result.exit_code == 1, result.output
+        assert "Saved script changed during rendering" in result.output
+        assert {path: path.read_bytes() for path in prior} == prior
+        if edit == "changed":
+            assert script.read_bytes() == edited
+        else:
+            assert not script.exists()
+    assert not list(out.glob(".render-*"))
