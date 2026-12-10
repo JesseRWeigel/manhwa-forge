@@ -44,6 +44,7 @@ def compose_webtoon(
     # Read only headers to size the canvas. Keeping all decoded panels (and
     # their resized copies) alongside the canvas is costly for long chapters.
     sizes = []
+    headers = []
     for path in panel_paths:
         with Image.open(path) as source:
             if getattr(source, "is_animated", False):
@@ -52,6 +53,7 @@ def compose_webtoon(
             # JPEG EXIF is in the header. Other formats may decode the pixels
             # when reading EXIF, so leave their existing layout path alone.
             orientation = _jpeg_orientation(source)
+            headers.append((source.size, orientation))
             sizes.append((height, width) if orientation in (5, 6, 7, 8) else (width, height))
     target_w = min(max_width, max(width for width, _ in sizes))
     # A valid thin panel may round down to zero rows. Keep one row.
@@ -70,9 +72,14 @@ def compose_webtoon(
             _draw_title(canvas, title, target_w, title_h)
 
         y = title_h + gutter
-        for path, target_h in zip(panel_paths, heights):
+        for path, target_h, header in zip(panel_paths, heights, headers):
             with closing(Image.open(path)) as source:
-                if _jpeg_orientation(source) in (2, 3, 4, 5, 6, 7, 8):
+                # A panel can be replaced while the editor is saving. Don't
+                # paste against stale dimensions or silently use a new first frame.
+                orientation = _jpeg_orientation(source)
+                if getattr(source, "is_animated", False) or (source.size, orientation) != header:
+                    raise ValueError(f"Panel changed while composing: {path}; retry with unchanged input panels")
+                if orientation in (2, 3, 4, 5, 6, 7, 8):
                     ImageOps.exif_transpose(source, in_place=True)
                 # PNGs may store alpha in a channel or as a transparent
                 # palette/color entry. Preserve it through resizing.

@@ -291,3 +291,40 @@ def test_compose_keeps_visible_title_ink_inside_banner(tmp_path, width, title):
         assert 4 <= left < right <= width - 4
         assert 12 <= top < bottom <= 128
         assert abs(left - (width - right)) <= 4
+
+
+@pytest.mark.parametrize("replacement_kind", ["size change", "animation"])
+def test_compose_refuses_panel_replaced_after_sizing(tmp_path, monkeypatch, replacement_kind):
+    panel, output = tmp_path / "panel.png", tmp_path / "chapter.png"
+    with Image.new("RGB", (80, 10), "red") as source:
+        source.save(panel)
+    with Image.new("RGB", (8, 4), "purple") as previous:
+        previous.save(output)
+    previous_bytes = output.read_bytes()
+
+    replacement = tmp_path / "replacement.png"
+    if replacement_kind == "animation":
+        with Image.new("RGB", (80, 10), "green") as a, Image.new("RGB", (80, 10), "blue") as b:
+            a.save(replacement, save_all=True, append_images=[b], duration=100)
+    else:
+        with Image.new("RGB", (80, 50), "blue") as source:
+            source.save(replacement)
+
+    original_new = Image.new
+    replaced = False
+
+    def replace_when_sizing_canvas(*args, **kwargs):
+        nonlocal replaced
+        if not replaced:
+            replacement.replace(panel)
+            replaced = True
+        return original_new(*args, **kwargs)
+
+    monkeypatch.setattr(Image, "new", replace_when_sizing_canvas)
+    result = CliRunner().invoke(cli, ["compose", "--out", str(output), str(panel)])
+
+    assert replaced, "fixture did not replace the panel during export"
+    assert result.exit_code == 1, result.output
+    assert "Panel changed while composing" in result.output
+    assert str(panel) in result.output
+    assert output.read_bytes() == previous_bytes
