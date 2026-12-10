@@ -135,6 +135,18 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
         # The destination may have changed while the renderer was working.
         try:
             check_destinations()
+            if not copy_script:
+                # In-place renders leave the edited script alone. Do not pair
+                # output rendered from our old snapshot with a newer script.
+                try:
+                    current_script = saved_script.read_bytes()
+                except FileNotFoundError:
+                    current_script = None
+                if current_script != script_bytes:
+                    raise click.ClickException(
+                        f"Saved script changed during rendering: {saved_script}. "
+                        "No new output was saved; rerun with the current script."
+                    )
             panels_dir.mkdir(exist_ok=True)
             for panel in panel_paths:
                 panel.replace(panels_dir / panel.name)
