@@ -293,7 +293,7 @@ def test_compose_keeps_visible_title_ink_inside_banner(tmp_path, width, title):
         assert abs(left - (width - right)) <= 4
 
 
-@pytest.mark.parametrize("replacement_kind", ["size change", "animation"])
+@pytest.mark.parametrize("replacement_kind", ["size change", "animation", "same-size replacement", "in-place edit"])
 def test_compose_refuses_panel_replaced_after_sizing(tmp_path, monkeypatch, replacement_kind):
     panel, output = tmp_path / "panel.png", tmp_path / "chapter.png"
     with Image.new("RGB", (80, 10), "red") as source:
@@ -307,7 +307,8 @@ def test_compose_refuses_panel_replaced_after_sizing(tmp_path, monkeypatch, repl
         with Image.new("RGB", (80, 10), "green") as a, Image.new("RGB", (80, 10), "blue") as b:
             a.save(replacement, save_all=True, append_images=[b], duration=100)
     else:
-        with Image.new("RGB", (80, 50), "blue") as source:
+        size = (80, 50) if replacement_kind == "size change" else (80, 10)
+        with Image.new("RGB", size, "blue") as source:
             source.save(replacement)
 
     original_new = Image.new
@@ -316,7 +317,10 @@ def test_compose_refuses_panel_replaced_after_sizing(tmp_path, monkeypatch, repl
     def replace_when_sizing_canvas(*args, **kwargs):
         nonlocal replaced
         if not replaced:
-            replacement.replace(panel)
+            if replacement_kind == "in-place edit":
+                panel.write_bytes(replacement.read_bytes())
+            else:
+                replacement.replace(panel)
             replaced = True
         return original_new(*args, **kwargs)
 
@@ -327,4 +331,32 @@ def test_compose_refuses_panel_replaced_after_sizing(tmp_path, monkeypatch, repl
     assert result.exit_code == 1, result.output
     assert "Panel changed while composing" in result.output
     assert str(panel) in result.output
+    assert output.read_bytes() == previous_bytes
+
+
+def test_compose_keeps_previous_export_when_panel_changes_during_decode(tmp_path, monkeypatch):
+    panel, output = tmp_path / "panel.png", tmp_path / "chapter.png"
+    replacement = tmp_path / "edited.png"
+    for path, color in [(panel, "red"), (replacement, "blue"), (output, "purple")]:
+        with Image.new("RGB", (80, 10), color) as image:
+            image.save(path)
+    previous_bytes = output.read_bytes()
+    replacement_bytes = replacement.read_bytes()
+    original_convert = Image.Image.convert
+    edited = False
+
+    def edit_after_decode(image, *args, **kwargs):
+        nonlocal edited
+        decoded = original_convert(image, *args, **kwargs)
+        if image.format == "PNG" and not edited:
+            panel.write_bytes(replacement_bytes)
+            edited = True
+        return decoded
+
+    monkeypatch.setattr(Image.Image, "convert", edit_after_decode)
+    result = CliRunner().invoke(cli, ["compose", "--out", str(output), str(panel)])
+    assert edited
+    assert result.exit_code == 1, result.output
+    assert "Panel changed while composing" in result.output
+    assert panel.read_bytes() == replacement_bytes
     assert output.read_bytes() == previous_bytes
