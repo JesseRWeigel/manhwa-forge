@@ -11,8 +11,10 @@ read in 2026.
 """
 from __future__ import annotations
 from contextlib import closing
+from os import fstat
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import BinaryIO
 from PIL import ExifTags, Image, ImageDraw, ImageFont, ImageOps
 
 GUTTER_PX = 40
@@ -26,6 +28,15 @@ class ChapterSizeError(ValueError):
 
 def _load_images(paths: list[Path]) -> list[Image.Image]:
     return [Image.open(p).convert("RGB") for p in paths]
+
+
+def _panel_revision(stream: BinaryIO) -> tuple[int, int, int, int, int]:
+    stat = fstat(stream.fileno())
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _panel_changed(path: Path) -> ValueError:
+    return ValueError(f"Panel changed while composing: {path}; retry with unchanged input panels")
 
 
 def compose_webtoon(
@@ -46,14 +57,14 @@ def compose_webtoon(
     sizes = []
     headers = []
     for path in panel_paths:
-        with Image.open(path) as source:
+        with path.open("rb") as stream, closing(Image.open(stream)) as source:
             if getattr(source, "is_animated", False):
                 raise ValueError(f"Animated or multi-frame panel: {path}; export one frame as a still image first")
             width, height = source.size
             # JPEG EXIF is in the header. Other formats may decode the pixels
             # when reading EXIF, so leave their existing layout path alone.
             orientation = _jpeg_orientation(source)
-            headers.append((source.size, orientation))
+            headers.append(((source.size, orientation), _panel_revision(stream)))
             sizes.append((height, width) if orientation in (5, 6, 7, 8) else (width, height))
     target_w = min(max_width, max(width for width, _ in sizes))
     # A valid thin panel may round down to zero rows. Keep one row.
@@ -72,19 +83,25 @@ def compose_webtoon(
             _draw_title(canvas, title, target_w, title_h)
 
         y = title_h + gutter
-        for path, target_h, header in zip(panel_paths, heights, headers):
-            with closing(Image.open(path)) as source:
+        for path, target_h, (header, revision) in zip(panel_paths, heights, headers):
+            with path.open("rb") as stream, closing(Image.open(stream)) as source:
                 # A panel can be replaced while the editor is saving. Don't
-                # paste against stale dimensions or silently use a new first frame.
+                # paste against stale dimensions or silently use a newer revision.
                 orientation = _jpeg_orientation(source)
-                if getattr(source, "is_animated", False) or (source.size, orientation) != header:
-                    raise ValueError(f"Panel changed while composing: {path}; retry with unchanged input panels")
+                if (
+                    _panel_revision(stream) != revision
+                    or getattr(source, "is_animated", False)
+                    or (source.size, orientation) != header
+                ):
+                    raise _panel_changed(path)
                 if orientation in (2, 3, 4, 5, 6, 7, 8):
                     ImageOps.exif_transpose(source, in_place=True)
                 # PNGs may store alpha in a channel or as a transparent
                 # palette/color entry. Preserve it through resizing.
                 has_alpha = "A" in source.getbands() or "transparency" in source.info
                 with closing(source.convert("RGBA" if has_alpha else "RGB")) as panel:
+                    if _panel_revision(stream) != revision:
+                        raise _panel_changed(path)
                     if panel.width != target_w:
                         with closing(panel.resize((target_w, target_h), Image.LANCZOS)) as resized:
                             _paste_panel(canvas, resized, y)
