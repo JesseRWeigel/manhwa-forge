@@ -230,6 +230,12 @@ def generate_script(
     panel_data = data.get("panels")
     if not isinstance(panel_data, list) or not panel_data:
         raise ValueError("Story provider returned no usable panel list (expected a non-empty list)")
+    minimum = max(1, n_panels - PANEL_COUNT_ALLOWANCE)
+    if len(panel_data) < minimum:
+        raise ValueError(
+            f"Story provider returned {len(panel_data)} panels; requested {n_panels}, "
+            f"minimum {minimum}. No images were rendered."
+        )
     maximum = n_panels + PANEL_COUNT_ALLOWANCE
     if len(panel_data) > maximum:
         raise ValueError(
