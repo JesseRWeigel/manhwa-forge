@@ -171,8 +171,12 @@ manhwa-forge render-script \
 
 A successful re-render saves a copy of the input as `script.json` beside the
 new `panels/` and `chapter.png`, so you can reassemble that output without
-either model. If rendering or composing fails, the saved script, panels,
-and chapter image in `--out` are left unchanged.
+either model. Each active panel also has its actual renderer prompt saved,
+and `manifest.json` records the script, base seed, first panel dimensions,
+and active image paths in reading order. Older unreferenced panels are not
+deleted. Rendering or composition failures leave the previous artifacts
+unchanged; publishing replaces the staged files sequentially, with the
+manifest last.
 
 ### Reassemble saved panels without a model
 Pass the panel files in reading order to make a new vertical chapter PNG.
