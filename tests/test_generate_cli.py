@@ -193,3 +193,40 @@ def test_generate_rechecks_destinations_after_rendering(tmp_path, monkeypatch):
     assert str(collision) in str(result.exception)
     assert {file: file.read_bytes() for file in prior} == prior
     assert not list(output.glob(".generate-*"))
+
+
+def test_generate_cli_rejects_truncated_story_before_render_or_export_change(tmp_path, monkeypatch):
+    from manhwa_forge import story
+
+    output = tmp_path / "latest"
+    prior = previous_export(output)
+    calls = []
+
+    class FakeStoryClient:
+        def complete(self, system, user):
+            calls.append("story")
+            return json.dumps({
+                "title": "Truncated chapter", "synopsis": "A test story",
+                "panels": [{"description": "First scene"}],
+            })
+
+    class RendererMustNotBeCalled:
+        def health(self):
+            return {}
+
+        def generate_to_file(self, *args, **kwargs):
+            calls.append("render")
+            raise AssertionError("A truncated chapter should never reach image generation")
+
+    monkeypatch.setattr(story, "get_default_client", FakeStoryClient)
+    monkeypatch.setattr(pipeline, "ErnieClient", RendererMustNotBeCalled)
+
+    result = CliRunner().invoke(cli, ["generate", "--idea", "test", "--panels", "30", "--out", str(output)])
+
+    assert calls == ["story"]
+    assert result.exit_code == 1
+    assert isinstance(result.exception, ValueError)
+    assert "returned 1 panels; requested 30, minimum 28" in str(result.exception)
+    assert {file: file.read_bytes() for file in prior} == prior
+    assert sorted(path for path in output.rglob("*") if path.is_file()) == sorted(prior)
+    assert not list(output.glob(".generate-*"))

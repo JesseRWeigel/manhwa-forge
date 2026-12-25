@@ -90,3 +90,27 @@ def test_oversized_story_stops_before_any_image_render_or_artifact_change(tmp_pa
     assert path.read_text(encoding="utf-8") == "previous script"
     assert not (tmp_path / "chapter.png").exists()
     assert not list((tmp_path / "panels").iterdir())
+
+
+@pytest.mark.parametrize("count", [1, 27])
+def test_story_rejects_panel_counts_below_the_prompt_allowance(count):
+    client = FakeStoryClient({
+        "title": "Fixture",
+        "synopsis": "A story.",
+        "panels": [{"description": str(index)} for index in range(count)],
+    })
+
+    with pytest.raises(ValueError, match=rf"returned {count} panels; requested 30, minimum 28"):
+        generate_script("fixture", n_panels=30, client=client)
+
+
+@pytest.mark.parametrize(("target", "count"), [(1, 1), (2, 1), (30, 28), (30, 30), (30, 32)])
+def test_story_accepts_valid_panel_counts_at_and_within_the_allowance(target, count):
+    client = FakeStoryClient({
+        "title": "Fixture",
+        "synopsis": "A story.",
+        "panels": [{"idx": 99, "description": str(index)} for index in range(count)],
+    })
+
+    script = generate_script("fixture", n_panels=target, client=client)
+    assert [panel.idx for panel in script.panels] == list(range(count))
