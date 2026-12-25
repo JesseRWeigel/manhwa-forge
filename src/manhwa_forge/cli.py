@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from requests import RequestException
 
 from .layout import MAX_WIDTH
-from .models import ChapterScript
+from .models import ChapterManifest, ChapterScript
 from .pipeline import generate_chapter
 from .render import ErnieClient, InvalidPanelImageError
 
@@ -78,7 +78,11 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
     saved_script = out_dir / "script.json"
     final = out_dir / "chapter.png"
     panels_dir = out_dir / "panels"
-    destinations = [saved_script, final, *(panels_dir / f"panel_{beat.idx:02d}.png" for beat in script.panels)]
+    manifest_path = out_dir / "manifest.json"
+    target_panels = [panels_dir / f"panel_{beat.idx:02d}.png" for beat in script.panels]
+    destinations = [saved_script, final, manifest_path, *(
+        artifact for panel in target_panels for artifact in (panel, panel.with_suffix(".prompt.txt"))
+    )]
 
     def check_destinations() -> None:
         if (panels_dir.exists() or panels_dir.is_symlink()) and not panels_dir.is_dir():
@@ -119,6 +123,7 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
             t = time.time()
             try:
                 ernie.generate_to_file(panel, prompt=prompt, height=h, width=w, seed=seed + beat.idx)
+                panel.with_suffix(".prompt.txt").write_text(prompt, encoding="utf-8")
             except InvalidPanelImageError as error:
                 raise click.ClickException(str(error)) from error
             except (RequestException, OSError) as error:
@@ -131,6 +136,23 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
             compose_webtoon(panel_paths, staged_chapter, title=script.title)
         except (OSError, ValueError, Image.DecompressionBombError) as error:
             raise click.ClickException(f"Could not compose chapter: {error}") from error
+
+        staged_manifest = staging / manifest_path.name
+        try:
+            with Image.open(panel_paths[0]) as first:
+                width, height = first.size
+            manifest = ChapterManifest(
+                script=script,
+                width=width,
+                height=height,
+                seed_base=seed,
+                image_paths=[str(path) for path in target_panels],
+                final_chapter_path=str(final),
+                total_elapsed_s=round(time.time() - t0, 1),
+            )
+            staged_manifest.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            raise click.ClickException(f"Could not stage manifest: {error}") from error
 
         # The destination may have changed while the renderer was working.
         try:
@@ -150,9 +172,12 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
             panels_dir.mkdir(exist_ok=True)
             for panel in panel_paths:
                 panel.replace(panels_dir / panel.name)
+                prompt_path = panel.with_suffix(".prompt.txt")
+                prompt_path.replace(panels_dir / prompt_path.name)
             staged_chapter.replace(final)
             if copy_script:
                 staged_script.replace(saved_script)
+            staged_manifest.replace(manifest_path)
         except OSError as error:
             raise click.ClickException(f"Could not save render to {out_dir}: {error}") from error
 

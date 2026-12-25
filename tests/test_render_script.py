@@ -54,7 +54,7 @@ def test_unique_saved_panel_ids_keep_their_filenames_and_seeds(tmp_path, monkeyp
 
     assert result.exit_code == 0, result.output
     assert rendered == [46, 49]
-    assert sorted(path.name for path in (out / "panels").iterdir()) == ["panel_04.png", "panel_07.png"]
+    assert sorted(path.name for path in (out / "panels").glob("*.png")) == ["panel_04.png", "panel_07.png"]
     assert (out / "chapter.png").is_file()
 
 
@@ -125,7 +125,10 @@ def test_later_renderer_timeout_preserves_entire_previous_chapter(tmp_path, monk
         Image.new("RGB", (8, 8), "blue").save(path)
     old_script = out / "script.json"
     old_script.write_text('{"title": "Old script"}', encoding="utf-8")
-    saved = {path: path.read_bytes() for path in [*previous, old_script]}
+    metadata = [out / "manifest.json", panels / "panel_04.prompt.txt", panels / "panel_07.prompt.txt"]
+    for path in metadata:
+        path.write_bytes(b"previous metadata")
+    saved = {path: path.read_bytes() for path in [*previous, old_script, *metadata]}
     attempted = []
 
     def generate(_client, _prompt, _height, _width, *, seed):
@@ -145,7 +148,7 @@ def test_later_renderer_timeout_preserves_entire_previous_chapter(tmp_path, monk
     assert {path: path.read_bytes() for path in saved} == saved
     assert "panel_07.png" in result.output
     assert "fixture timeout" in result.output
-    assert sorted(out.iterdir()) == [out / "chapter.png", panels, old_script]
+    assert sorted(out.iterdir()) == [out / "chapter.png", out / "manifest.json", panels, old_script]
 
 
 @pytest.mark.parametrize("existing", ["missing", "stale", "symlink"])
@@ -213,6 +216,8 @@ def test_render_script_rejects_script_destination_directory_before_rendering(tmp
         ("chapter.png", "chapter.png is a directory"),
         ("panels/panel_07.png", "panel_07.png is a directory"),
         ("panels", "panels is not a directory"),
+        ("manifest.json", "manifest.json is a directory"),
+        ("panels/panel_07.prompt.txt", "panel_07.prompt.txt is a directory"),
     ],
 )
 def test_render_script_rejects_output_collisions_before_rendering(
@@ -241,15 +246,24 @@ def test_render_script_rejects_output_collisions_before_rendering(
     assert previous.read_bytes() == b"previous output"
 
 
-@pytest.mark.parametrize("collision", ["chapter.png", "panels/panel_07.png", "script.json"])
+@pytest.mark.parametrize("collision", [
+    "chapter.png", "panels/panel_07.png", "script.json",
+    "manifest.json", "panels/panel_07.prompt.txt",
+])
 def test_render_script_rechecks_destinations_before_publishing(tmp_path, monkeypatch, collision):
     out = tmp_path / "new-render"
     panels = out / "panels"
     panels.mkdir(parents=True)
     previous = panels / "panel_04.png"
     Image.new("RGB", (8, 8), "blue").save(previous)
-    saved_panel = previous.read_bytes()
     blocker = out / collision
+    artifacts = [previous, panels / "panel_04.prompt.txt",
+                 panels / "panel_07.png", panels / "panel_07.prompt.txt",
+                 out / "script.json", out / "chapter.png", out / "manifest.json"]
+    for path in artifacts:
+        if path != blocker and path != previous:
+            path.write_bytes(b"previous artifact")
+    saved = {path: path.read_bytes() for path in artifacts if path != blocker}
 
     def generate(_client, _prompt, _height, _width, *, seed):
         if seed == 49:
@@ -263,7 +277,7 @@ def test_render_script_rechecks_destinations_before_publishing(tmp_path, monkeyp
     result, _ = invoke_render(tmp_path, [4, 7])
 
     assert result.exit_code == 1, result.output
-    assert previous.read_bytes() == saved_panel
+    assert {path: path.read_bytes() for path in saved} == saved
     assert f"{blocker} is a directory" in result.output
     assert blocker.is_dir()
     assert not list(out.glob(".render-*"))
@@ -312,3 +326,54 @@ def test_render_in_place_checks_that_the_local_script_is_still_current(tmp_path,
         else:
             assert not script.exists()
     assert not list(out.glob(".render-*"))
+
+def test_render_script_metadata_tracks_actual_render_and_rerender(tmp_path, monkeypatch):
+    from manhwa_forge.models import ChapterManifest
+    from manhwa_forge.prompts import build_panel_prompt
+
+    requests = []
+
+    def generate(_client, prompt, _height, _width, *, seed):
+        requests.append((prompt, seed))
+        with BytesIO() as buffer:
+            Image.new("RGB", (11, 9), (seed % 256, 0, 0)).save(buffer, format="PNG")
+            return buffer.getvalue()
+
+    monkeypatch.setattr(ErnieClient, "health", lambda *_: {})
+    monkeypatch.setattr(ErnieClient, "generate", generate)
+    result, out = invoke_render(tmp_path, [7, 4])
+    assert result.exit_code == 0, result.output
+    manifest_path = out / "manifest.json"
+    panel_paths = [out / "panels" / f"panel_{idx:02d}.png" for idx in (7, 4)]
+
+    def verify(seed):
+        manifest = ChapterManifest.model_validate_json(manifest_path.read_text())
+        assert (manifest.width, manifest.height, manifest.seed_base) == (11, 9, seed)
+        assert manifest.image_paths == [str(path) for path in panel_paths]
+        assert manifest.final_chapter_path == str(out / "chapter.png")
+        assert manifest.script.model_dump() == cli._read_saved_script(out / "script.json")[0].model_dump()
+        for path, beat, (prompt, called_seed) in zip(panel_paths, manifest.script.panels, requests):
+            assert called_seed == seed + beat.idx
+            assert path.with_suffix(".prompt.txt").read_text() == prompt
+            assert prompt == build_panel_prompt(beat, manifest.script)
+        return manifest
+
+    old = verify(42)
+    old_prompts = [path.with_suffix(".prompt.txt").read_bytes() for path in panel_paths]
+    old_panels = [path.read_bytes() for path in panel_paths]
+    data = json.loads((out / "script.json").read_text())
+    data["style"] = "blue watercolor"
+    data["panels"][0]["description"] = "A different scene"
+    (out / "script.json").write_text(json.dumps(data), encoding="utf-8")
+    requests.clear()
+    stale = out / "panels" / "panel_99.png"
+    stale.write_bytes(b"unrelated older panel")
+    result = CliRunner().invoke(cli.cli, [
+        "render-script", "--script", str(out / "script.json"), "--out", str(out), "--seed", "100",
+    ])
+    assert result.exit_code == 0, result.output
+    revised = verify(100)
+    assert revised.script != old.script
+    assert [path.with_suffix(".prompt.txt").read_bytes() for path in panel_paths] != old_prompts
+    assert [path.read_bytes() for path in panel_paths] != old_panels
+    assert stale.read_bytes() == b"unrelated older panel"
