@@ -230,3 +230,17 @@ def test_generate_cli_rejects_truncated_story_before_render_or_export_change(tmp
     assert {file: file.read_bytes() for file in prior} == prior
     assert sorted(path for path in output.rglob("*") if path.is_file()) == sorted(prior)
     assert not list(output.glob(".generate-*"))
+
+
+@pytest.mark.parametrize("idea,panels", [("valid", 0), ("valid", -1), ("   ", 2)])
+def test_generate_rejects_empty_request_before_provider_or_output(tmp_path, monkeypatch, idea, panels):
+    output = tmp_path / "new-output"
+    calls = []
+    monkeypatch.setattr(pipeline, "ErnieClient", lambda: calls.append("renderer"))
+    result = CliRunner().invoke(cli, [
+        "generate", "--idea", idea, "--panels", str(panels), "--out", str(output),
+    ])
+    assert not calls
+    assert result.exit_code == 2, result.output
+    assert "Invalid value" in result.output
+    assert not output.exists()

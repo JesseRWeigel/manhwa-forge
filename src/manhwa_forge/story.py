@@ -216,6 +216,14 @@ def _extract_json(text: str) -> dict:
     return json.loads(_UNESCAPED_CONTROL_CHARS.sub(" ", candidate))
 
 
+def validate_generation_request(idea: str, n_panels: int) -> None:
+    """Reject invalid user requests before starting any model service."""
+    if not isinstance(idea, str) or not idea.strip():
+        raise ValueError("Story idea must be nonempty text")
+    if type(n_panels) is not int or n_panels < 1:
+        raise ValueError("Panel count must be a positive integer")
+
+
 def generate_script(
     idea: str,
     n_panels: int = 30,
@@ -223,6 +231,7 @@ def generate_script(
     client: LLMClient | None = None,
 ) -> ChapterScript:
     """Expand a one-line idea into a structured chapter script with character sheets."""
+    validate_generation_request(idea, n_panels)
     if client is None:
         client = get_default_client()
     raw = client.complete(SYSTEM_PROMPT, _user_prompt(idea, n_panels, style_hint))
