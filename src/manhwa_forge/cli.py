@@ -39,13 +39,15 @@ def cli() -> None:
 
 @cli.command()
 @click.option("--idea", required=True, help="One-line story idea.")
-@click.option("--panels", default=30, show_default=True, type=int, help="Number of panels.")
+@click.option("--panels", default=30, show_default=True, type=click.IntRange(min=1), help="Number of panels.")
 @click.option("--style", default=None, help="Art-style hint, e.g. 'murim cultivation, stormy palette'.")
 @click.option("--out", "out_dir", default="outputs/latest", show_default=True,
               type=click.Path(path_type=Path), help="Output directory.")
 @click.option("--seed", default=42, show_default=True, type=int, help="Base seed for reproducibility.")
 def generate(idea: str, panels: int, style: str | None, out_dir: Path, seed: int) -> None:
     """Generate a chapter from scratch."""
+    if not idea.strip():
+        raise click.BadParameter("Story idea must be nonempty text", param_hint="--idea")
     manifest = generate_chapter(
         idea=idea, out_dir=out_dir, n_panels=panels, style_hint=style, seed_base=seed,
     )

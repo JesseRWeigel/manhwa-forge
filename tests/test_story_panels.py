@@ -114,3 +114,20 @@ def test_story_accepts_valid_panel_counts_at_and_within_the_allowance(target, co
 
     script = generate_script("fixture", n_panels=target, client=client)
     assert [panel.idx for panel in script.panels] == list(range(count))
+
+
+@pytest.mark.parametrize("idea,count", [("valid", 0), ("valid", -1), ("valid", 1.5), ("valid", True), ("  ", 2)])
+def test_invalid_generation_requests_do_not_start_services_or_create_output(tmp_path, monkeypatch, idea, count):
+    from manhwa_forge import story, pipeline
+
+    def fail(*args, **kwargs):
+        pytest.fail("Invalid input must not start a provider")
+
+    monkeypatch.setattr(story, "get_default_client", fail)
+    monkeypatch.setattr(pipeline, "ErnieClient", fail)
+    with pytest.raises(ValueError, match="positive integer|nonempty"):
+        story.generate_script(idea, n_panels=count)
+    output = tmp_path / "new"
+    with pytest.raises(ValueError, match="positive integer|nonempty"):
+        pipeline.generate_chapter(idea, output, n_panels=count)
+    assert not output.exists()

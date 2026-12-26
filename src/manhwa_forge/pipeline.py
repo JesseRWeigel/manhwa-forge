@@ -11,7 +11,7 @@ from .layout import compose_webtoon
 from .models import ChapterManifest
 from .prompts import build_panel_prompt, size_for_framing
 from .render import ErnieClient, wait_for_server
-from .story import generate_script, LLMClient
+from .story import generate_script, LLMClient, validate_generation_request
 
 
 def _panel_filename(idx: int) -> str:
@@ -35,6 +35,7 @@ def generate_chapter(
     verbose: bool = True,
 ) -> ChapterManifest:
     """Full pipeline: idea → script → images → composited chapter PNG."""
+    validate_generation_request(idea, n_panels)
     out_dir.mkdir(parents=True, exist_ok=True)
     final_path = out_dir / "chapter.png"
     _check_export_paths((out_dir / "script.json", final_path, out_dir / "manifest.json"))
