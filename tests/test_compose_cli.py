@@ -360,3 +360,43 @@ def test_compose_keeps_previous_export_when_panel_changes_during_decode(tmp_path
     assert "Panel changed while composing" in result.output
     assert panel.read_bytes() == replacement_bytes
     assert output.read_bytes() == previous_bytes
+
+
+def test_compose_refuses_to_replace_saved_script_with_chapter(tmp_path):
+    script = _save_script_export_fixture(tmp_path, [11, 2])
+    renamed = script.with_suffix('.png')
+    script.rename(renamed)
+    previous = renamed.read_bytes()
+    result = CliRunner().invoke(cli, ['compose', '--script', str(renamed), '--out', str(renamed)])
+    assert result.exit_code == 1, result.output
+    assert 'Output must not be the saved script' in result.output
+    assert renamed.read_bytes() == previous
+
+
+@pytest.mark.parametrize("remove_script", [False, True])
+def test_compose_preserves_previous_export_when_script_changes_during_encode(tmp_path, monkeypatch, remove_script):
+    script = _save_script_export_fixture(tmp_path, [11, 2])
+    output = tmp_path / 'export.png'
+    Image.new('RGB', (8, 4), 'purple').save(output)
+    previous = output.read_bytes()
+    updated = script.read_text().replace('Saved chapter', 'Updated chapter')
+    original_save = Image.Image.save
+
+    def edit_script_after_encode(image, path, *args, **kwargs):
+        result = original_save(image, path, *args, **kwargs)
+        if remove_script:
+            script.unlink()
+        else:
+            script.write_text(updated, encoding='utf-8')
+        return result
+
+    monkeypatch.setattr(Image.Image, 'save', edit_script_after_encode)
+    result = CliRunner().invoke(cli, ['compose', '--script', str(script), '--out', str(output)])
+    assert result.exit_code == 1, result.output
+    assert 'Saved script changed while composing' in result.output
+    assert output.read_bytes() == previous
+    if remove_script:
+        assert not script.exists()
+    else:
+        assert script.read_text() == updated
+    assert not list(tmp_path.glob('.chapter-*'))

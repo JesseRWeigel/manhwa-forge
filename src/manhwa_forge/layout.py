@@ -10,6 +10,7 @@ The webtoon mode is the default because that's where manhwa actually gets
 read in 2026.
 """
 from __future__ import annotations
+from collections.abc import Callable
 from contextlib import closing
 from os import fstat
 from pathlib import Path
@@ -47,6 +48,7 @@ def compose_webtoon(
     max_width: int = MAX_WIDTH,
     *,
     max_pixels: int | None = None,
+    before_publish: Callable[[], None] | None = None,
 ) -> Path:
     """Stack panels vertically into one tall chapter image."""
     if not panel_paths:
@@ -109,7 +111,7 @@ def compose_webtoon(
                         _paste_panel(canvas, panel, y)
             y += target_h + gutter
 
-        _save_chapter(canvas, out_path)
+        _save_chapter(canvas, out_path, before_publish)
     return out_path
 
 
@@ -125,7 +127,9 @@ def _paste_panel(canvas: Image.Image, panel: Image.Image, y: int) -> None:
         canvas.paste(panel, (0, y))
 
 
-def _save_chapter(canvas: Image.Image, out_path: Path) -> None:
+def _save_chapter(
+    canvas: Image.Image, out_path: Path, before_publish: Callable[[], None] | None = None,
+) -> None:
     """Replace the published chapter only after encoding has finished."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     # Same directory makes the replacement atomic on the target filesystem.
@@ -136,6 +140,8 @@ def _save_chapter(canvas: Image.Image, out_path: Path) -> None:
         staged = Path(temporary.name)
     try:
         canvas.save(staged, optimize=True)
+        if before_publish is not None:
+            before_publish()
         staged.replace(out_path)
     finally:
         staged.unlink(missing_ok=True)
