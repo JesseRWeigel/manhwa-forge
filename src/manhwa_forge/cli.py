@@ -210,8 +210,28 @@ def compose(
     if output.suffix.lower() != ".png":
         raise click.BadParameter("Destination must end in .png", param_hint="--out")
     try:
+        before_publish = None
         if script_path is not None:
-            script, _ = _read_saved_script(script_path)
+            script, script_bytes = _read_saved_script(script_path)
+            if script_path.resolve() == output.resolve():
+                raise click.ClickException("Output must not be the saved script")
+
+            def check_script() -> None:
+                # Composition uses a snapshot of the script order and title.
+                # Recheck after encoding so a concurrent editor save cannot
+                # silently publish a chapter using an outdated script.
+                if script_path.resolve() == output.resolve():
+                    raise click.ClickException("Output must not be the saved script")
+                try:
+                    current_script = script_path.read_bytes()
+                except OSError:
+                    current_script = None
+                if current_script != script_bytes:
+                    raise click.ClickException(
+                        f"Saved script changed while composing: {script_path}; retry with the current script"
+                    )
+
+            before_publish = check_script
             indices = [beat.idx for beat in script.panels]
             if not indices:
                 raise click.ClickException("Script must contain at least one panel")
@@ -231,7 +251,8 @@ def compose(
         if any(panel.resolve() == destination for panel in panels):
             raise click.ClickException("Output must not be one of the input panels")
         compose_webtoon(
-            list(panels), output, title=title, max_width=max_width, max_pixels=MAX_COMPOSE_PIXELS
+            list(panels), output, title=title, max_width=max_width, max_pixels=MAX_COMPOSE_PIXELS,
+            before_publish=before_publish,
         )
     except ChapterSizeError as error:
         raise click.ClickException(f"{error}. Try a smaller --max-width or split the chapter.") from error
