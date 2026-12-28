@@ -18,6 +18,19 @@ def _panel_filename(idx: int) -> str:
     return f"panel_{idx:02d}.png"
 
 
+class PanelDirectoryError(ValueError):
+    """The managed panel directory is not a local directory."""
+
+
+def check_panel_directory(panels_dir: Path) -> None:
+    # Replacing individual files follows symlinks in their parent directory.
+    # Avoid publishing a chapter's new panels into another linked chapter.
+    if panels_dir.is_symlink():
+        raise PanelDirectoryError(f"{panels_dir} must not be a symbolic link; use a separate output directory")
+    if panels_dir.exists() and not panels_dir.is_dir():
+        raise PanelDirectoryError(f"{panels_dir} is not a directory")
+
+
 def _check_export_paths(paths: Iterable[Path]) -> None:
     for path in paths:
         if path.is_dir():
@@ -40,6 +53,7 @@ def generate_chapter(
     final_path = out_dir / "chapter.png"
     _check_export_paths((out_dir / "script.json", final_path, out_dir / "manifest.json"))
     panels_dir = out_dir / "panels"
+    check_panel_directory(panels_dir)
     panels_dir.mkdir(exist_ok=True)
 
     if ernie is None:
@@ -58,6 +72,7 @@ def generate_chapter(
     script = generate_script(idea, n_panels, style_hint, llm)
     # The script now fixes the filenames. Reject a known-bad export before
     # starting any of the expensive image requests.
+    check_panel_directory(panels_dir)
     for beat in script.panels:
         panel = panels_dir / _panel_filename(beat.idx)
         _check_export_paths((panel, panel.with_suffix(".prompt.txt")))
@@ -119,6 +134,7 @@ def generate_chapter(
         ]
         replacements = [(source, out_dir / source.relative_to(staging)) for source in artifacts]
         # Recheck after rendering, since the export folder may have changed.
+        check_panel_directory(panels_dir)
         _check_export_paths(destination for _, destination in replacements)
         for source, destination in replacements:
             source.replace(destination)

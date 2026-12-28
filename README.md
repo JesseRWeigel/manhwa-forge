@@ -176,7 +176,9 @@ and `manifest.json` records the script, base seed, first panel dimensions,
 and active image paths in reading order. Older unreferenced panels are not
 deleted. Rendering or composition failures leave the previous artifacts
 unchanged; publishing replaces the staged files sequentially, with the
-manifest last.
+manifest last. Both generation commands require the managed `panels/` directory
+to be a real directory (not a symbolic link to another chapter), so rendering a
+new version cannot accidentally replace another chapter's linked panels.
 
 ### Reassemble saved panels without a model
 Pass the panel files in reading order to make a new vertical chapter PNG.

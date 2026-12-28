@@ -377,3 +377,47 @@ def test_render_script_metadata_tracks_actual_render_and_rerender(tmp_path, monk
     assert [path.with_suffix(".prompt.txt").read_bytes() for path in panel_paths] != old_prompts
     assert [path.read_bytes() for path in panel_paths] != old_panels
     assert stale.read_bytes() == b"unrelated older panel"
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_render_preserves_other_chapter_when_panel_directory_is_linked(tmp_path, monkeypatch, late):
+    out = tmp_path / "new-render"
+    panels = out / "panels"
+    panels.mkdir(parents=True)
+    saved_panels = out / "original-panels"
+    other_panels = tmp_path / "other-chapter" / "panels"
+    other_panels.mkdir(parents=True)
+    old = {}
+    for path in (panels / "panel_04.png", other_panels / "panel_04.png",
+                 out / "chapter.png", out / "manifest.json"):
+        path.write_bytes(b"previous artifact")
+        old[path] = path.read_bytes()
+    calls = []
+
+    def redirect():
+        panels.rename(saved_panels)
+        try:
+            panels.symlink_to(other_panels, target_is_directory=True)
+        except OSError:
+            pytest.skip("Local filesystem does not allow symlinks")
+
+    def generate(*args, **kwargs):
+        calls.append(kwargs["seed"])
+        if late:
+            redirect()
+        with BytesIO() as buffer:
+            Image.new("RGB", (8, 8), "red").save(buffer, format="PNG")
+            return buffer.getvalue()
+
+    if not late:
+        redirect()
+    monkeypatch.setattr(ErnieClient, "health", lambda *_: {})
+    monkeypatch.setattr(ErnieClient, "generate", generate)
+    result, _ = invoke_render(tmp_path, [4])
+    assert result.exit_code == 1, result.output
+    assert "panels must not be a symbolic link" in result.output
+    assert calls == ([46] if late else [])
+    for file, data in old.items():
+        preserved = saved_panels / file.name if file.parent == panels else file
+        assert preserved.read_bytes() == data
+    assert not list(out.glob(".render-*"))

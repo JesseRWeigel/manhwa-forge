@@ -10,7 +10,7 @@ from requests import RequestException
 
 from .layout import MAX_WIDTH
 from .models import ChapterManifest, ChapterScript
-from .pipeline import generate_chapter
+from .pipeline import PanelDirectoryError, check_panel_directory, generate_chapter
 from .render import ErnieClient, InvalidPanelImageError
 
 MAX_COMPOSE_PIXELS = 100_000_000
@@ -48,9 +48,12 @@ def generate(idea: str, panels: int, style: str | None, out_dir: Path, seed: int
     """Generate a chapter from scratch."""
     if not idea.strip():
         raise click.BadParameter("Story idea must be nonempty text", param_hint="--idea")
-    manifest = generate_chapter(
-        idea=idea, out_dir=out_dir, n_panels=panels, style_hint=style, seed_base=seed,
-    )
+    try:
+        manifest = generate_chapter(
+            idea=idea, out_dir=out_dir, n_panels=panels, style_hint=style, seed_base=seed,
+        )
+    except PanelDirectoryError as error:
+        raise click.ClickException(str(error)) from error
     click.secho(f"\n✓ {manifest.final_chapter_path}", fg="green")
 
 
@@ -87,8 +90,10 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
     )]
 
     def check_destinations() -> None:
-        if (panels_dir.exists() or panels_dir.is_symlink()) and not panels_dir.is_dir():
-            raise click.ClickException(f"Could not save render: {panels_dir} is not a directory")
+        try:
+            check_panel_directory(panels_dir)
+        except PanelDirectoryError as error:
+            raise click.ClickException(f"Could not save render: {error}") from error
         for path in destinations:
             if path.is_dir():
                 raise click.ClickException(f"Could not save render: {path} is a directory")
