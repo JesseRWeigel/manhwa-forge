@@ -244,3 +244,47 @@ def test_generate_rejects_empty_request_before_provider_or_output(tmp_path, monk
     assert result.exit_code == 2, result.output
     assert "Invalid value" in result.output
     assert not output.exists()
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_generate_preserves_other_chapter_when_panel_directory_is_linked(tmp_path, monkeypatch, late):
+    output = tmp_path / "latest"
+    prior = previous_export(output)
+    other = tmp_path / "other-chapter"
+    other_prior = previous_export(other)
+    panels = output / "panels"
+    saved_panels = output / "original-panels"
+    original_compose = pipeline.compose_webtoon
+    configure_generation(monkeypatch)
+    calls = []
+    renderer = pipeline.ErnieClient
+    def track():
+        calls.append("renderer")
+        return renderer()
+    monkeypatch.setattr(pipeline, "ErnieClient", track)
+
+    def redirect():
+        panels.rename(saved_panels)
+        try:
+            panels.symlink_to(other / "panels", target_is_directory=True)
+        except OSError:
+            pytest.skip("Local filesystem does not allow symlinks")
+
+    if late:
+        def redirect_after_composition(*args, **kwargs):
+            result = original_compose(*args, **kwargs)
+            redirect()
+            return result
+        monkeypatch.setattr(pipeline, "compose_webtoon", redirect_after_composition)
+    else:
+        redirect()
+    result = run_generate(output)
+
+    assert result.exit_code == 1
+    assert "panels must not be a symbolic link" in result.output
+    assert calls == (["renderer"] if late else [])
+    assert {file: file.read_bytes() for file in other_prior} == other_prior
+    for file, data in prior.items():
+        preserved = saved_panels / file.name if file.parent == panels else file
+        assert preserved.read_bytes() == data
+    assert not list(output.glob(".generate-*"))
