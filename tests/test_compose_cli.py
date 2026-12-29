@@ -400,3 +400,44 @@ def test_compose_preserves_previous_export_when_script_changes_during_encode(tmp
     else:
         assert script.read_text() == updated
     assert not list(tmp_path.glob('.chapter-*'))
+
+
+@pytest.mark.parametrize("change", ["replace", "in-place", "remove"])
+@pytest.mark.parametrize("script_mode", [False, True])
+def test_compose_keeps_previous_export_if_panel_changes_during_encode(
+    tmp_path, monkeypatch, change, script_mode,
+):
+    script = _save_script_export_fixture(tmp_path, [11, 2])
+    first = tmp_path / "panels/panel_11.png"
+    second = tmp_path / "panels/panel_02.png"
+    replacement = tmp_path / "replacement.png"
+    output = tmp_path / "export.png"
+    with Image.new("RGB", (80, 10), "green") as edited:
+        edited.save(replacement)
+    with Image.new("RGB", (8, 4), "purple") as previous:
+        previous.save(output)
+    previous_bytes = output.read_bytes()
+    replacement_bytes = replacement.read_bytes()
+    original_save = Image.Image.save
+
+    def edit_panel_after_encode(image, path, *args, **kwargs):
+        result = original_save(image, path, *args, **kwargs)
+        if change == "replace":
+            replacement.replace(first)
+        elif change == "in-place":
+            first.write_bytes(replacement_bytes)
+        else:
+            first.unlink()
+        return result
+
+    args = ["compose", "--out", str(output)]
+    args += ["--script", str(script)] if script_mode else [str(first), str(second)]
+    monkeypatch.setattr(Image.Image, "save", edit_panel_after_encode)
+    result = CliRunner().invoke(cli, args)
+
+    assert not first.exists() if change == "remove" else first.read_bytes() == replacement_bytes
+    assert result.exit_code == 1, result.output
+    assert "Panel changed while composing" in result.output
+    assert str(first) in result.output
+    assert output.read_bytes() == previous_bytes
+    assert not list(tmp_path.glob(".chapter-*"))

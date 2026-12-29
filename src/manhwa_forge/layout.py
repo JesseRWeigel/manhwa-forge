@@ -12,7 +12,7 @@ read in 2026.
 from __future__ import annotations
 from collections.abc import Callable
 from contextlib import closing
-from os import fstat
+from os import fstat, stat_result
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import BinaryIO
@@ -32,7 +32,10 @@ def _load_images(paths: list[Path]) -> list[Image.Image]:
 
 
 def _panel_revision(stream: BinaryIO) -> tuple[int, int, int, int, int]:
-    stat = fstat(stream.fileno())
+    return _file_revision(fstat(stream.fileno()))
+
+
+def _file_revision(stat: stat_result) -> tuple[int, int, int, int, int]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
@@ -111,7 +114,22 @@ def compose_webtoon(
                         _paste_panel(canvas, panel, y)
             y += target_h + gutter
 
-        _save_chapter(canvas, out_path, before_publish)
+        def check_inputs() -> None:
+            # An editor may save an earlier panel while the later ones are
+            # decoded or while Pillow is encoding the tall chapter. Compare
+            # every original revision immediately before publication, without
+            # decoding the panels a second time.
+            for path, (_, revision) in zip(panel_paths, headers):
+                try:
+                    current = _file_revision(path.stat())
+                except OSError as error:
+                    raise _panel_changed(path) from error
+                if current != revision:
+                    raise _panel_changed(path)
+            if before_publish is not None:
+                before_publish()
+
+        _save_chapter(canvas, out_path, check_inputs)
     return out_path
 
 
