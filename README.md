@@ -186,7 +186,9 @@ This is useful after editing a panel or changing the order. It does not start
 either model server or regenerate any art. Use still images for panels. If an
 input has multiple frames, export the frame you want as a still image first.
 Exports above 100 million pixels are rejected before allocating the chapter
-image, without replacing an existing export. Use a smaller `--max-width`
+image, without replacing an existing export. If a panel changes or disappears
+while the chapter is being composed or encoded, the previous export stays in
+place; retry once the edits have finished. Use a smaller `--max-width`
 (default 1600 pixels), or compose the chapter in sections.
 
 ```bash
