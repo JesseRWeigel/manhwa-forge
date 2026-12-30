@@ -129,6 +129,11 @@ manhwa-forge web --host 127.0.0.1 --port 5001
 ```
 
 The web UI is **localhost only** and ships with no authentication. Do not expose it to the public internet.
+Requests must use a loopback Host (`localhost`, an IPv4 loopback address, or
+`::1`), even if a broader bind address is selected. Browser generation
+requests with Origin or Sec-Fetch-Site headers must be same-origin. Local
+non-browser integrations may omit those headers; these checks are not
+authentication and do not protect against other local programs.
 
 The local server runs one render at a time. A second submission returns HTTP
 429 without starting or queuing a render. Retry after the active render ends.
