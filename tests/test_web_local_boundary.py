@@ -97,3 +97,32 @@ def test_local_nonbrowser_integration_and_form_still_work(offline_app):
     second = client.post("/api/generate", json={"idea": "synthetic JSON"})
     assert first.status_code == second.status_code == 200
     assert started == [first.get_json()["job_id"], second.get_json()["job_id"]]
+
+
+@pytest.mark.parametrize("body_kind", ["json", "form", "multipart"])
+def test_generation_request_size_limit_before_job_reservation(offline_app, body_kind):
+    app, started, database = offline_app
+    # An ordinary over-limit body is enough to exercise the actual parser.
+    # The mock worker never calls a model or touches a real chapter.
+    payload = {"idea": "x" * (64 * 1024)}
+    kwargs = {"json": payload} if body_kind == "json" else {"data": payload}
+    if body_kind == "multipart":
+        kwargs["content_type"] = "multipart/form-data"
+    response = app.test_client().post("/api/generate", **kwargs)
+    assert response.status_code == 413
+    assert response.get_json()["error"]
+    assert not started
+    assert not app.extensions["manhwa_jobs"]
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT count(*) FROM jobs").fetchone() == (0,)
+
+    # A rejected request does not occupy the only local renderer slot.
+    assert app.test_client().post("/api/generate", json={"idea": "short story"}).status_code == 200
+    assert len(started) == 1
+
+
+def test_generation_accepts_request_below_size_limit(offline_app):
+    app, started, _ = offline_app
+    response = app.test_client().post("/api/generate", json={"idea": "x" * (63 * 1024)})
+    assert response.status_code == 200
+    assert started == [response.get_json()["job_id"]]
