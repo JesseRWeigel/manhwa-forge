@@ -1,8 +1,9 @@
 """Minimal Flask + SSE web UI for manhwa-forge.
 
 LOCALHOST ONLY. No auth, no rate limiting, no sandboxing beyond Flask
-defaults. Do not expose this server to the public internet without auth +
-a reverse proxy. The `web` CLI command deliberately defaults to 127.0.0.1.
+defaults. Requests must target a loopback host; browser generation
+requests must be same-origin. Do not expose this server to the internet.
+The `web` CLI command deliberately defaults to 127.0.0.1.
 
 Design:
   * One threading.Thread per job runs a tiny inline copy of the pipeline
@@ -13,6 +14,7 @@ Design:
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import sqlite3
 import threading
@@ -22,6 +24,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
@@ -168,6 +171,24 @@ def _run_job(job: Job, out_root: Path) -> None:
         job.events.finish()
 
 
+def _loopback_host(host: str) -> bool:
+    """Validate the Host authority, without resolving any DNS names."""
+    try:
+        authority = urlsplit(f"//{host}")
+        # Accessing port checks its syntax and range.
+        _ = authority.port
+        hostname = authority.hostname
+        if (authority.netloc != host or authority.path or authority.query
+                or authority.fragment or authority.username is not None
+                or authority.password is not None or not hostname):
+            return False
+        if hostname.lower() in ("localhost", "localhost."):
+            return True
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
 def create_app(out_root: Path | None = None) -> Flask:
     """Flask app factory. `out_root` defaults to ./outputs/web."""
     app = Flask(__name__, template_folder="templates")
@@ -181,6 +202,24 @@ def create_app(out_root: Path | None = None) -> Flask:
     render_slot = threading.BoundedSemaphore(1)
     # Tests monkey-patch RUN_JOB to skip ERNIE/LLM calls.
     app.config["RUN_JOB"] = _run_job
+
+    @app.before_request
+    def enforce_local_boundary():
+        # A loopback bind alone does not prevent a browser from reaching this
+        # server through a DNS name whose address changes to loopback.
+        if not _loopback_host(request.host):
+            return jsonify(error="This local server requires a loopback Host"), 403
+
+        # HTML forms can submit cross-origin without a CORS preflight. Reject
+        # browser origin/fetch metadata that disagrees with this exact origin,
+        # before parsing or reserving a generation job. Local non-browser API
+        # clients may omit these headers.
+        if request.endpoint == "api_generate" and request.method == "POST":
+            origin = request.headers.get("Origin")
+            fetch_site = request.headers.get("Sec-Fetch-Site")
+            if ((origin is not None and origin != request.host_url.rstrip("/"))
+                    or (fetch_site is not None and fetch_site != "same-origin")):
+                return jsonify(error="Generation requests must be same-origin"), 403
 
     @app.get("/")
     def index():
