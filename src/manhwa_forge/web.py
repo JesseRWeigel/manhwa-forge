@@ -27,6 +27,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from .job_status import JobStatusStore, valid_job_id
 from .layout import compose_webtoon
@@ -39,6 +40,8 @@ from .story import generate_script
 _PROGRESS_CAPACITY = 64
 _RETAINED_COMPLETED_JOBS = 16
 _HEARTBEAT_SECONDS = 15.0
+# Generation accepts a short textual idea and style, never media uploads.
+_MAX_REQUEST_BYTES = 64 * 1024
 
 
 class CursorExpired(ValueError):
@@ -192,6 +195,7 @@ def _loopback_host(host: str) -> bool:
 def create_app(out_root: Path | None = None) -> Flask:
     """Flask app factory. `out_root` defaults to ./outputs/web."""
     app = Flask(__name__, template_folder="templates")
+    app.config["MAX_CONTENT_LENGTH"] = _MAX_REQUEST_BYTES
     app.config["OUT_ROOT"] = Path(out_root) if out_root else Path("outputs/web")
     root = app.config["OUT_ROOT"].resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -220,6 +224,10 @@ def create_app(out_root: Path | None = None) -> Flask:
             if ((origin is not None and origin != request.host_url.rstrip("/"))
                     or (fetch_site is not None and fetch_site != "same-origin")):
                 return jsonify(error="Generation requests must be same-origin"), 403
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def request_too_large(_error):
+        return jsonify(error="Generation request must be at most 64 KiB"), 413
 
     @app.get("/")
     def index():

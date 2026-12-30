@@ -133,7 +133,9 @@ Requests must use a loopback Host (`localhost`, an IPv4 loopback address, or
 `::1`), even if a broader bind address is selected. Browser generation
 requests with Origin or Sec-Fetch-Site headers must be same-origin. Local
 non-browser integrations may omit those headers; these checks are not
-authentication and do not protect against other local programs.
+authentication and do not protect against other local programs. Generation
+request bodies (JSON or forms) are limited to 64 KiB, including encoding and
+field overhead; oversized submissions receive HTTP 413 before a job is started.
 
 The local server runs one render at a time. A second submission returns HTTP
 429 without starting or queuing a render. Retry after the active render ends.
