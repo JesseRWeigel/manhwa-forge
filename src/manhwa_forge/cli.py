@@ -8,12 +8,10 @@ import click
 from pydantic import ValidationError
 from requests import RequestException
 
-from .layout import MAX_WIDTH
+from .layout import ChapterSizeError, MAX_WIDTH
 from .models import ChapterManifest, ChapterScript
 from .pipeline import PanelDirectoryError, check_panel_directory, generate_chapter
 from .render import ErnieClient, InvalidPanelImageError
-
-MAX_COMPOSE_PIXELS = 100_000_000
 
 
 def _read_saved_script(script_path: Path) -> tuple[ChapterScript, bytes]:
@@ -52,6 +50,8 @@ def generate(idea: str, panels: int, style: str | None, out_dir: Path, seed: int
         manifest = generate_chapter(
             idea=idea, out_dir=out_dir, n_panels=panels, style_hint=style, seed_base=seed,
         )
+    except ChapterSizeError as error:
+        raise click.ClickException(f"{error}. Generate a shorter chapter.") from error
     except PanelDirectoryError as error:
         raise click.ClickException(str(error)) from error
     click.secho(f"\n✓ {manifest.final_chapter_path}", fg="green")
@@ -141,6 +141,8 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
         staged_chapter = staging / final.name
         try:
             compose_webtoon(panel_paths, staged_chapter, title=script.title)
+        except ChapterSizeError as error:
+            raise click.ClickException(f"{error}. Split the saved script into shorter chapters.") from error
         except (OSError, ValueError, Image.DecompressionBombError) as error:
             raise click.ClickException(f"Could not compose chapter: {error}") from error
 
@@ -208,7 +210,7 @@ def compose(
     """Build a webtoon PNG from saved panels in the order given. No model needed."""
     from PIL import Image
 
-    from .layout import ChapterSizeError, compose_webtoon
+    from .layout import compose_webtoon
 
     if bool(panels) == (script_path is not None):
         raise click.UsageError("Provide either --script or panel paths, not both")
@@ -256,7 +258,7 @@ def compose(
         if any(panel.resolve() == destination for panel in panels):
             raise click.ClickException("Output must not be one of the input panels")
         compose_webtoon(
-            list(panels), output, title=title, max_width=max_width, max_pixels=MAX_COMPOSE_PIXELS,
+            list(panels), output, title=title, max_width=max_width,
             before_publish=before_publish,
         )
     except ChapterSizeError as error:
