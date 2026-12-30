@@ -57,11 +57,19 @@ class ErnieClient:
 
 def wait_for_server(client: ErnieClient, timeout_s: int = 60) -> bool:
     """Poll /health until the server responds. Useful if the caller just launched it."""
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
         try:
             client.health()
             return True
         except (requests.ConnectionError, requests.Timeout):
-            time.sleep(2)
+            pass
+        except requests.HTTPError as error:
+            # A warming renderer or its local proxy can answer HTTP before
+            # the actual model is ready. Do not retry configuration/auth errors.
+            if error.response is None or error.response.status_code not in (502, 503, 504):
+                raise
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(2, remaining))
     return False
