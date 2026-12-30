@@ -21,6 +21,7 @@ from PIL import ExifTags, Image, ImageDraw, ImageFont, ImageOps
 GUTTER_PX = 40
 PAGE_BG = (248, 247, 244)  # warm off-white, eye-friendly on mobile
 MAX_WIDTH = 1600  # cap width so the chapter file isn't absurdly large
+MAX_CHAPTER_PIXELS = 100_000_000  # bound the default canvas across all entry points
 
 
 class ChapterSizeError(ValueError):
@@ -50,7 +51,7 @@ def compose_webtoon(
     gutter: int = GUTTER_PX,
     max_width: int = MAX_WIDTH,
     *,
-    max_pixels: int | None = None,
+    max_pixels: int | None = MAX_CHAPTER_PIXELS,
     before_publish: Callable[[], None] | None = None,
 ) -> Path:
     """Stack panels vertically into one tall chapter image."""
