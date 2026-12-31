@@ -441,3 +441,44 @@ def test_compose_keeps_previous_export_if_panel_changes_during_encode(
     assert str(first) in result.output
     assert output.read_bytes() == previous_bytes
     assert not list(tmp_path.glob(".chapter-*"))
+
+
+def test_compose_checks_source_pixels_before_decode(tmp_path, monkeypatch):
+    from manhwa_forge import layout
+
+    panel = tmp_path / "panel.png"
+    output = tmp_path / "chapter.png"
+    Image.new("RGB", (16, 16), "blue").save(panel)
+    output.write_bytes(b"previous chapter")
+    monkeypatch.setattr(layout, "MAX_SOURCE_PANEL_PIXELS", 255, raising=False)
+    converted = []
+    original_convert = Image.Image.convert
+
+    def track_convert(self, *args, **kwargs):
+        converted.append(self.size)
+        return original_convert(self, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "convert", track_convert)
+    result = CliRunner().invoke(
+        cli, ["compose", "--max-width", "4", "--out", str(output), str(panel)]
+    )
+    assert result.exit_code == 1, result.output
+    assert "source panel exceeds the 255-pixel limit" in result.output
+    assert not converted
+    assert output.read_bytes() == b"previous chapter"
+
+
+def test_compose_accepts_panel_at_source_pixel_limit(tmp_path, monkeypatch):
+    from manhwa_forge import layout
+
+    panel = tmp_path / "panel.png"
+    output = tmp_path / "chapter.png"
+    Image.new("RGB", (16, 16), "blue").save(panel)
+    monkeypatch.setattr(layout, "MAX_SOURCE_PANEL_PIXELS", 256, raising=False)
+    result = CliRunner().invoke(
+        cli, ["compose", "--max-width", "4", "--out", str(output), str(panel)]
+    )
+    assert result.exit_code == 0, result.output
+    with Image.open(output) as page:
+        assert page.size == (4, 4 + 2 * GUTTER_PX)
+        assert page.getpixel((0, GUTTER_PX)) == (0, 0, 255)

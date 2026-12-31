@@ -22,6 +22,7 @@ GUTTER_PX = 40
 PAGE_BG = (248, 247, 244)  # warm off-white, eye-friendly on mobile
 MAX_WIDTH = 1600  # cap width so the chapter file isn't absurdly large
 MAX_CHAPTER_PIXELS = 100_000_000  # bound the default canvas across all entry points
+MAX_SOURCE_PANEL_PIXELS = 32_000_000  # bound full-resolution decoding, even when downscaling
 
 
 class ChapterSizeError(ValueError):
@@ -44,6 +45,15 @@ def _panel_changed(path: Path) -> ValueError:
     return ValueError(f"Panel changed while composing: {path}; retry with unchanged input panels")
 
 
+def _check_source_budget(source: Image.Image, path: Path) -> None:
+    width, height = source.size
+    if width * height > MAX_SOURCE_PANEL_PIXELS:
+        raise ValueError(
+            f"{path}: source panel exceeds the {MAX_SOURCE_PANEL_PIXELS:,}-pixel limit; "
+            "resize the input panel first"
+        )
+
+
 def compose_webtoon(
     panel_paths: list[Path],
     out_path: Path,
@@ -64,6 +74,7 @@ def compose_webtoon(
     headers = []
     for path in panel_paths:
         with path.open("rb") as stream, closing(Image.open(stream)) as source:
+            _check_source_budget(source, path)
             if getattr(source, "is_animated", False):
                 raise ValueError(f"Animated or multi-frame panel: {path}; export one frame as a still image first")
             width, height = source.size
@@ -91,6 +102,7 @@ def compose_webtoon(
         y = title_h + gutter
         for path, target_h, (header, revision) in zip(panel_paths, heights, headers):
             with path.open("rb") as stream, closing(Image.open(stream)) as source:
+                _check_source_budget(source, path)
                 # A panel can be replaced while the editor is saving. Don't
                 # paste against stale dimensions or silently use a newer revision.
                 orientation = _jpeg_orientation(source)

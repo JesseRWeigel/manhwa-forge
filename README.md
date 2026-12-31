@@ -200,7 +200,9 @@ image, without replacing an existing export. Generate shorter chapters if
 needed. If a panel changes or disappears
 while the chapter is being composed or encoded, the previous export stays in
 place; retry once the edits have finished. Use a smaller `--max-width`
-(default 1600 pixels), or compose the chapter in sections.
+(default 1600 pixels), or compose the chapter in sections. Individual source
+panels must also fit within 32 million pixels before decoding; resize larger
+source images first, since the output width does not limit input decoding.
 
 ```bash
 manhwa-forge compose --out chapters/ramen-shop/reordered.png --title "Ramen Shop" \
