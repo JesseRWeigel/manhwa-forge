@@ -62,6 +62,7 @@ footer{color:var(--mu);font-size:12px;text-align:center;margin-top:48px}
   <div class="grid" id="grid"></div>
   <div class="err" id="errBox"></div>
   <button id="checkStatus" type="button" hidden>Check render status</button>
+  <button id="forgetStart" type="button" hidden>Forget unconfirmed render</button>
   <div class="final" id="finalBox"><strong>Chapter complete.</strong><br/>
     <a id="finalLink" href="#" target="_blank" rel="noopener">View full chapter →</a></div>
 </section>
@@ -72,7 +73,7 @@ const $ = (id) => document.getElementById(id);
 const form = $("f"), go = $("go"), progress = $("progress"), scriptCard = $("scriptCard");
 const titleEl = $("title"), synEl = $("synopsis"), styleEl = $("styleLabel"), pill = $("statusPill");
 const grid = $("grid"), errBox = $("errBox"), finalBox = $("finalBox"), finalLink = $("finalLink");
-const checkStatus = $("checkStatus");
+const checkStatus = $("checkStatus"), forgetStart = $("forgetStart");
 let jobToCheck;
 let uncertainJobId;
 
@@ -123,6 +124,7 @@ function recordPendingJob(id) {
 }
 function clearPendingJob() {
   uncertainJobId = undefined;
+  forgetStart.hidden = true;
   try { sessionStorage.removeItem(pendingJobKey); } catch (_) {}
 }
 function restorePendingJob() {
@@ -225,7 +227,7 @@ checkStatus.addEventListener("click", async () => {
       stopStatusRetry();
       showFailedJob(status);
     } else if (status === "missing" && id === uncertainJobId) {
-      showDisconnected(id, "Render start is still unconfirmed. Check again before retrying.");
+      showDisconnected(id, "Render start is still unconfirmed. Check again or retry with the same ID.");
     } else if (status === "missing") {
       forgetJob(id);
       stopStatusRetry();
@@ -243,6 +245,15 @@ checkStatus.addEventListener("click", async () => {
   }
 });
 
+forgetStart.addEventListener("click", () => {
+  if (!uncertainJobId || go.disabled) return;
+  if (!confirm("Forget the recovery ID? The original render may already exist. This does not cancel it.")) return;
+  clearPendingJob();
+  stopStatusRetry();
+  errBox.textContent = "Recovery ID forgotten. You can start another render when ready.";
+  errBox.classList.add("active");
+});
+
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (go.disabled) return;
@@ -257,7 +268,11 @@ form.addEventListener("submit", async (e) => {
     pill.textContent = "starting render…";
   }
   const body = {idea: $("idea").value, panels: $("panels").value, style: $("style").value};
-  const requestedId = newJobId();
+  // Reuse an unresolved browser-selected ID on a deliberate manual retry.
+  // Minting another ID could start a second chapter or lose the only
+  // recoverable reference if the original acknowledgement was dropped.
+  const retryingUnknown = Boolean(uncertainJobId);
+  const requestedId = uncertainJobId || newJobId();
   if (requestedId) {
     body.job_id = requestedId;
     recordPendingJob(requestedId);
@@ -288,12 +303,17 @@ form.addEventListener("submit", async (e) => {
     // Losing the acknowledgment is not proof that the worker never started.
     // Keep any previous chapter/job ID and never automatically resubmit.
     errBox.textContent = serverRejected ? "Failed to start: " + err.message :
-      "Render start not confirmed. It may have started; wait before trying again. " + err.message;
+      "Render start not confirmed. It may have started; " +
+      (requestedId ? "check its status before retrying. " : "wait before trying again. ") + err.message;
     errBox.classList.add("active");
-    if (requestedId && !serverRejected) {
+    if (requestedId && (!serverRejected || retryingUnknown)) {
       // Keep the old chapter visible while checking the new job by its known ID.
       jobToCheck = requestedId;
       checkStatus.hidden = false;
+      forgetStart.hidden = false;
+      if (retryingUnknown && serverRejected) {
+        errBox.textContent = "Retry not accepted; the original render may still exist. Check render status. " + err.message;
+      }
     } else if (requestedId) clearPendingJob();
     go.disabled = false; return;
   }
@@ -383,8 +403,9 @@ async function restoreLastJob() {
   const pending = restorePendingJob();
   if (pending) {
     uncertainJobId = pending;
+    forgetStart.hidden = false;
     progress.classList.add("active");
-    showDisconnected(pending, "Render start is unconfirmed. Check render status before starting another.");
+    showDisconnected(pending, "Render start is unconfirmed. Check render status before retrying with the same ID.");
     return;
   }
   const id = restoreJobId();
