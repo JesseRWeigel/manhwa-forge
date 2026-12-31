@@ -286,6 +286,9 @@ is tuned for.
 - **Multi-character conversations in one panel** are unreliable. Prefer
   separate panels per speaker.
 - Single panel per page is what ERNIE does best — the default.
+- Renderer responses are limited to 32 MiB per PNG and 16 million decoded
+  pixels per panel. The built-in framing presets use about one million pixels.
+  An over-limit response is rejected before saving the panel.
 
 ## Roadmap
 
