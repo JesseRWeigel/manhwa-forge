@@ -74,6 +74,7 @@ const titleEl = $("title"), synEl = $("synopsis"), styleEl = $("styleLabel"), pi
 const grid = $("grid"), errBox = $("errBox"), finalBox = $("finalBox"), finalLink = $("finalLink");
 const checkStatus = $("checkStatus");
 let jobToCheck;
+let uncertainJobId;
 
 function stopStatusRetry() {
   jobToCheck = undefined;
@@ -105,6 +106,7 @@ const startRequestTimeoutMs = 15000;
 const maxRecoveryRetries = 120;
 const initialStatusRetries = 2;
 const lastJobKey = "manhwa-forge:last-job";
+const pendingJobKey = "manhwa-forge:pending-job";
 const isJobId = (id) => typeof id === "string" && /^[a-f0-9]{12}$/.test(id);
 function restoreJobId() {
   try {
@@ -114,6 +116,26 @@ function restoreJobId() {
   } catch (_) {
     // Rendering still works when the browser blocks session storage.
   }
+}
+function recordPendingJob(id) {
+  uncertainJobId = id;
+  try { sessionStorage.setItem(pendingJobKey, id); } catch (_) {}
+}
+function clearPendingJob() {
+  uncertainJobId = undefined;
+  try { sessionStorage.removeItem(pendingJobKey); } catch (_) {}
+}
+function restorePendingJob() {
+  try {
+    const id = sessionStorage.getItem(pendingJobKey);
+    if (isJobId(id)) return id;
+  } catch (_) {}
+}
+function newJobId() {
+  // Older/non-secure browser contexts can still use the server-generated ID.
+  if (typeof crypto === "undefined" || !crypto.getRandomValues) return undefined;
+  return Array.from(crypto.getRandomValues(new Uint8Array(6)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
 }
 function rememberJob(id) {
   try { sessionStorage.setItem(lastJobKey, id); } catch (_) {}
@@ -144,7 +166,7 @@ function showFailedJob(status) {
 }
 async function jobStatus(jobId) {
   const r = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(5000), cache: "no-store",
   });
   if (r.status === 404) return "missing";
   return r.ok ? (await r.json()).status : null;
@@ -192,11 +214,18 @@ checkStatus.addEventListener("click", async () => {
   try {
     let status;
     try { status = await jobStatus(id); } catch (_) {}
+    if (id === uncertainJobId && ["pending", "running", "done", "error", "interrupted", "output_missing"].includes(status)) {
+      rememberJob(id);
+      clearPendingJob();
+      reset();
+    }
     if (status === "done") {
       showDone(chapterUrl(id));
     } else if (isFailedJob(status)) {
       stopStatusRetry();
       showFailedJob(status);
+    } else if (status === "missing" && id === uncertainJobId) {
+      showDisconnected(id, "Render start is still unconfirmed. Check again before retrying.");
     } else if (status === "missing") {
       forgetJob(id);
       stopStatusRetry();
@@ -228,6 +257,11 @@ form.addEventListener("submit", async (e) => {
     pill.textContent = "starting render…";
   }
   const body = {idea: $("idea").value, panels: $("panels").value, style: $("style").value};
+  const requestedId = newJobId();
+  if (requestedId) {
+    body.job_id = requestedId;
+    recordPendingJob(requestedId);
+  }
   let jobId;
   let serverRejected = false;
   try {
@@ -240,11 +274,11 @@ form.addEventListener("submit", async (e) => {
     if (!r.ok) {
       const response = await r.json();
       serverRejected = typeof response.error === "string" &&
-        [400, 403, 413, 429, 503].includes(r.status);
+        [400, 403, 409, 413, 429, 503].includes(r.status);
       throw new Error(response.error || r.statusText);
     }
     jobId = (await r.json()).job_id;
-    if (!isJobId(jobId)) throw new Error("The server did not return a valid job ID.");
+    if (!isJobId(jobId) || (requestedId && jobId !== requestedId)) throw new Error("The server did not return the expected job ID.");
   } catch (err) {
     if (starting) {
       pill.textContent = previous;
@@ -255,8 +289,15 @@ form.addEventListener("submit", async (e) => {
     // Keep any previous chapter/job ID and never automatically resubmit.
     errBox.textContent = serverRejected ? "Failed to start: " + err.message :
       "Render start not confirmed. It may have started; wait before trying again. " + err.message;
-    errBox.classList.add("active"); go.disabled = false; return;
+    errBox.classList.add("active");
+    if (requestedId && !serverRejected) {
+      // Keep the old chapter visible while checking the new job by its known ID.
+      jobToCheck = requestedId;
+      checkStatus.hidden = false;
+    } else if (requestedId) clearPendingJob();
+    go.disabled = false; return;
   }
+  if (requestedId) clearPendingJob();
   rememberJob(jobId);
   reset();
   watchJob(jobId);
@@ -339,6 +380,13 @@ function watchJob(jobId) {
 }
 
 async function restoreLastJob() {
+  const pending = restorePendingJob();
+  if (pending) {
+    uncertainJobId = pending;
+    progress.classList.add("active");
+    showDisconnected(pending, "Render start is unconfirmed. Check render status before starting another.");
+    return;
+  }
   const id = restoreJobId();
   if (!id) return;
   go.disabled = true;

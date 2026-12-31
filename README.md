@@ -148,8 +148,17 @@ its latest 64 events in memory. Only the 16 most recent finished jobs retain
 replay history. Older jobs can still be checked by ID and downloaded when their
 chapter file exists. The stream does not survive a server restart.
 
+The browser chooses a random job ID before sending the generation request.
+If the acknowledgment is lost, **Check render status** looks up that same ID
+without starting another render, including after a tab refresh. An unknown
+ID after a timeout is not proof that the submission never arrived.
+
 For local integrations, use the `job_id` from `POST /api/generate` with
-`GET /api/jobs/<job_id>`. A small SQLite index in the output directory keeps
+`GET /api/jobs/<job_id>`. An optional caller-generated 12-character lowercase
+hexadecimal `job_id` allows the same lookup even if the response is lost.
+Use a fresh random ID for each intended render; a reused ID or existing
+output folder is rejected with HTTP 409, not overwritten or rerendered.
+A small SQLite index in the output directory keeps
 job IDs and statuses, not prompts or error text. A fresh server instance reports
 an unfinished job from the previous instance as `interrupted`; it does not
 restart it or call providers. Completed and failed jobs retain their recorded

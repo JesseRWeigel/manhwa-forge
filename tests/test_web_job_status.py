@@ -341,3 +341,46 @@ def test_completed_status_reports_missing_chapter_without_erasing_completion(tmp
     moved.rename(path)
     assert client.get(status).get_json()["status"] == "done"
     assert client.get(image).data == b"synthetic chapter"
+
+def test_client_job_id_allows_recovery_if_start_response_is_lost(tmp_path):
+    started = threading.Event()
+    received = []
+    def worker(job, root):
+        received.append(job.id)
+        job.set_status("running")
+        started.set()
+
+    app = web.create_app(tmp_path)
+    app.config["RUN_JOB"] = worker
+    client = app.test_client()
+    known = "123456abcdef"
+    client.post("/api/generate", json={"idea": "synthetic", "job_id": known})
+    assert started.wait(1)
+    assert client.get(f"/api/jobs/{known}").get_json() == {"job_id": known, "status": "running"}
+    assert received == [known]
+    assert client.post("/api/generate", json={"idea": "duplicate", "job_id": known}).status_code == 409
+    assert received == [known]
+
+
+def test_client_job_id_validation_precedes_worker_reservation(tmp_path):
+    app = web.create_app(tmp_path)
+    starts = []
+    app.config["RUN_JOB"] = lambda *args: starts.append(True)
+    client = app.test_client()
+    for bad in ("../chapter", [], True, ""):
+        assert client.post("/api/generate", json={"idea": "synthetic", "job_id": bad}).status_code == 400
+    assert not starts
+
+
+def test_client_job_id_does_not_overwrite_unindexed_output(tmp_path):
+    known = "123456abcdef"
+    folder = tmp_path / known
+    folder.mkdir()
+    (folder / "chapter.png").write_bytes(b"old chapter")
+    app = web.create_app(tmp_path)
+    starts = []
+    app.config["RUN_JOB"] = lambda *args: starts.append(True)
+    client = app.test_client()
+    assert client.post("/api/generate", json={"idea": "synthetic", "job_id": known}).status_code == 409
+    assert not starts
+    assert (folder / "chapter.png").read_bytes() == b"old chapter"
