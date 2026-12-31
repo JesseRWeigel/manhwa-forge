@@ -275,12 +275,24 @@ def create_app(out_root: Path | None = None) -> Flask:
             return jsonify(error="panels must be an integer"), 400
         n_panels = max(6, min(60, n_panels))
 
+        requested_id = data.get("job_id")
+        if requested_id is not None:
+            if not isinstance(requested_id, str) or not valid_job_id(requested_id):
+                return jsonify(error="job_id must be a 12-character lowercase hexadecimal ID"), 400
+            try:
+                if (status_store.read(requested_id) is not None
+                        or (root / requested_id).exists()
+                        or (root / requested_id).is_symlink()):
+                    return jsonify(error="Job ID already exists", job_id=requested_id), 409
+            except (sqlite3.Error, OSError):
+                return jsonify(error="Job ID could not be checked; no worker was started"), 503
+
         if not render_slot.acquire(blocking=False):
             return jsonify(error="A render is already running. Try again when it finishes."), 429
 
         launched = False
         try:
-            job = Job(id=uuid.uuid4().hex[:12], idea=idea, n_panels=n_panels, style_hint=style_hint)
+            job = Job(id=requested_id or uuid.uuid4().hex[:12], idea=idea, n_panels=n_panels, style_hint=style_hint)
             try:
                 status_store.reserve(job.id)
             except sqlite3.Error:

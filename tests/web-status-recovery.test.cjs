@@ -7,7 +7,7 @@ const { runInNewContext } = require("node:vm");
 const template = readFileSync(join(__dirname, "../src/manhwa_forge/templates/index.html"), "utf8");
 const script = template.match(/<script>([\s\S]*?)<\/script>/)[1];
 
-async function launch(status, nextStartError, {streamConstructionFails = false, rejectNextStart = false} = {}) {
+async function launch(status, nextStartError, {streamConstructionFails = false, rejectNextStart = false, recoverable = false} = {}) {
   const elements = new Map();
   const requests = [];
   const saved = new Map();
@@ -55,13 +55,23 @@ async function launch(status, nextStartError, {streamConstructionFails = false, 
       createElement: node,
     },
     EventSource: FakeEventSource,
-    sessionStorage: {setItem: (key, value) => saved.set(key, value)},
+    sessionStorage: {
+      setItem: (key, value) => saved.set(key, value),
+      getItem: key => saved.get(key) ?? null,
+      removeItem: key => saved.delete(key),
+    },
+    crypto: recoverable ? {getRandomValues(bytes) {
+      bytes.set(starts === 0 ? [0xd9,0xc1,0xf2,0x40,0x9a,0xa2] : [1,2,3,4,5,6]);
+      return bytes;
+    }} : undefined,
     AbortSignal: {timeout(ms) { timeoutBudgets.push(ms); return AbortSignal.timeout(ms); }},
     setTimeout(fn, ms) { waits.push(ms); release = fn; return fn; },
     clearTimeout(fn) { if (release === fn) release = undefined; },
     fetch: async (url, options) => {
       requests.push(url);
       if (url === "/api/generate") {
+        if (recoverable) assert.equal(JSON.parse(options.body).job_id,
+          starts === 0 ? "d9c1f2409aa2" : "010203040506");
         startStates.push(element("statusPill").textContent);
         startSignals.push(options?.signal);
         if (starts === 1 && rejectNextStart) throw new DOMException("Timed out", "TimeoutError");
@@ -308,7 +318,7 @@ test("a running render that outlasts recovery stays uncertain and stops polling"
   assert.equal(element("go").disabled, false);
 });
 
-async function restoredPage(status, storedId = "d9c1f2409aa2") {
+async function restoredPage(status, storedId = "d9c1f2409aa2", pendingId = null) {
   const requests = [], elements = new Map();
   let stored = storedId;
   let stream;
@@ -334,8 +344,9 @@ async function restoredPage(status, storedId = "d9c1f2409aa2") {
   runInNewContext(script, {
     document: {getElementById: element},
     sessionStorage: {
-      getItem: () => stored,
-      removeItem: () => { stored = null; },
+      getItem: key => key === "manhwa-forge:last-job" ? stored : pendingId,
+      removeItem: key => { if (key === "manhwa-forge:last-job") stored = null; else pendingId = null; },
+      setItem: (key, value) => { if (key === "manhwa-forge:last-job") stored = value; else pendingId = value; },
     },
     EventSource: FakeEventSource,
     AbortSignal,
@@ -575,4 +586,27 @@ test("an unacknowledged render start is bounded and preserves the prior chapter"
   assert.match(element("errBox").textContent, /may have started/i);
   assert.deepEqual(requests, ["/api/generate", "/api/generate"]);
   assert.equal(saved.get("manhwa-forge:last-job"), "d9c1f2409aa2");
+});
+
+test("lost start acknowledgment can be recovered by the browser-selected ID without resubmission", async () => {
+  const {element, stream, saved, requests} = await launch("done", null, {rejectNextStart: true, recoverable: true});
+  stream.listeners.done({data: '{"url":"/api/image/d9c1f2409aa2/chapter.png"}'});
+  await element("f").listeners.submit({preventDefault() {}});
+  assert.equal(saved.get("manhwa-forge:pending-job"), "010203040506");
+  assert.equal(saved.get("manhwa-forge:last-job"), "d9c1f2409aa2");
+  assert.equal(element("checkStatus").hidden, false);
+  assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+  await element("checkStatus").listeners.click();
+  assert.deepEqual(requests, ["/api/generate", "/api/generate", "/api/jobs/010203040506"]);
+  assert.equal(element("finalLink").href, "/api/image/010203040506/chapter.png");
+  assert.equal(saved.get("manhwa-forge:last-job"), "010203040506");
+  assert.equal(saved.has("manhwa-forge:pending-job"), false);
+});
+
+test("refresh retains uncertain job ID and checks it without another generation", async () => {
+  const page = await restoredPage("done", "d9c1f2409aa2", "010203040506");
+  assert.equal(page.element("checkStatus").hidden, false);
+  await page.element("checkStatus").listeners.click();
+  assert.deepEqual(page.requests, ["/api/jobs/010203040506"]);
+  assert.equal(page.element("finalLink").href, "/api/image/010203040506/chapter.png");
 });
