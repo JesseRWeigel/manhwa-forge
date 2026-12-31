@@ -7,7 +7,7 @@ const { runInNewContext } = require("node:vm");
 const template = readFileSync(join(__dirname, "../src/manhwa_forge/templates/index.html"), "utf8");
 const script = template.match(/<script>([\s\S]*?)<\/script>/)[1];
 
-async function launch(status, nextStartError, {streamConstructionFails = false, rejectNextStart = false, recoverable = false} = {}) {
+async function launch(status, nextStartError, {streamConstructionFails = false, rejectNextStart = false, recoverable = false, retryStatus = 429, confirmForget = false} = {}) {
   const elements = new Map();
   const requests = [];
   const saved = new Map();
@@ -55,13 +55,14 @@ async function launch(status, nextStartError, {streamConstructionFails = false, 
       createElement: node,
     },
     EventSource: FakeEventSource,
+    confirm: () => confirmForget,
     sessionStorage: {
       setItem: (key, value) => saved.set(key, value),
       getItem: key => saved.get(key) ?? null,
       removeItem: key => saved.delete(key),
     },
     crypto: recoverable ? {getRandomValues(bytes) {
-      bytes.set(starts === 0 ? [0xd9,0xc1,0xf2,0x40,0x9a,0xa2] : [1,2,3,4,5,6]);
+      bytes.set(starts === 0 ? [0xd9,0xc1,0xf2,0x40,0x9a,0xa2] : starts === 1 ? [1,2,3,4,5,6] : [7,8,9,10,11,12]);
       return bytes;
     }} : undefined,
     AbortSignal: {timeout(ms) { timeoutBudgets.push(ms); return AbortSignal.timeout(ms); }},
@@ -74,11 +75,11 @@ async function launch(status, nextStartError, {streamConstructionFails = false, 
           starts === 0 ? "d9c1f2409aa2" : "010203040506");
         startStates.push(element("statusPill").textContent);
         startSignals.push(options?.signal);
-        if (starts === 1 && rejectNextStart) throw new DOMException("Timed out", "TimeoutError");
+        if (starts === 1 && rejectNextStart) { ++starts; throw new DOMException("Timed out", "TimeoutError"); }
         if (++starts > 1 && nextStartError) {
-          return {ok: false, status: 429, json: async () => ({error: nextStartError})};
+          return {ok: false, status: retryStatus, json: async () => ({error: nextStartError})};
         }
-        return {ok: true, json: async () => ({job_id: "d9c1f2409aa2"})};
+        return {ok: true, json: async () => ({job_id: recoverable ? JSON.parse(options.body).job_id : "d9c1f2409aa2"})};
       }
       const value = Array.isArray(status) ? status[Math.min(lookups++, status.length - 1)] : status;
       if (value === "unreachable") throw new Error("offline");
@@ -609,4 +610,50 @@ test("refresh retains uncertain job ID and checks it without another generation"
   await page.element("checkStatus").listeners.click();
   assert.deepEqual(page.requests, ["/api/jobs/010203040506"]);
   assert.equal(page.element("finalLink").href, "/api/image/010203040506/chapter.png");
+});
+
+for (const retryStatus of [409, 429]) test(`a manual retry after a lost acknowledgement preserves its original recoverable ID after ${retryStatus}`, async () => {
+  const {element, stream, saved, requests} = await launch("done", "Retry refused.", {rejectNextStart: true, recoverable: true, retryStatus});
+  stream.listeners.done({data: '{"url":"/api/image/d9c1f2409aa2/chapter.png"}'});
+  await element("f").listeners.submit({preventDefault() {}});
+  const pending = saved.get("manhwa-forge:pending-job");
+  assert.equal(pending, "010203040506");
+  await element("f").listeners.submit({preventDefault() {}});
+  assert.equal(saved.get("manhwa-forge:pending-job"), pending);
+  assert.equal(element("checkStatus").hidden, false);
+  assert.match(element("errBox").textContent, /original render may still exist/);
+  assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+  await element("checkStatus").listeners.click();
+  assert.deepEqual(requests, ["/api/generate", "/api/generate", "/api/generate", "/api/jobs/010203040506"]);
+  assert.equal(element("finalLink").href, "/api/image/010203040506/chapter.png");
+  assert.equal(saved.get("manhwa-forge:last-job"), pending);
+  assert.equal(saved.has("manhwa-forge:pending-job"), false);
+});
+
+test("a manual retry can start the same ID when the original POST never arrived", async () => {
+  const {element, stream, saved, requests} = await launch("done", null, {rejectNextStart: true, recoverable: true});
+  stream.listeners.done({data: '{"url":"/api/image/d9c1f2409aa2/chapter.png"}'});
+  await element("f").listeners.submit({preventDefault() {}});
+  assert.equal(saved.get("manhwa-forge:pending-job"), "010203040506");
+  await element("f").listeners.submit({preventDefault() {}});
+  assert.deepEqual(requests, ["/api/generate", "/api/generate", "/api/generate"]);
+  assert.equal(saved.get("manhwa-forge:last-job"), "010203040506");
+  assert.equal(saved.has("manhwa-forge:pending-job"), false);
+  assert.equal(element("checkStatus").hidden, true);
+  assert.equal(element("finalBox").classList.contains("active"), false);
+  assert.equal(element("go").disabled, true);
+});
+
+for (const confirmForget of [false, true]) test(`forgetting an unconfirmed render requires explicit confirmation (${confirmForget})`, async () => {
+  const {element, stream, requests, saved} = await launch("done", null, {rejectNextStart: true, recoverable: true, confirmForget});
+  stream.listeners.done({data: '{"url":"/api/image/d9c1f2409aa2/chapter.png"}'});
+  await element("f").listeners.submit({preventDefault() {}});
+  assert.equal(element("forgetStart").hidden, false);
+  element("forgetStart").listeners.click();
+  assert.deepEqual(requests, ["/api/generate", "/api/generate"]);
+  assert.equal(saved.has("manhwa-forge:pending-job"), !confirmForget);
+  assert.equal(element("checkStatus").hidden, confirmForget);
+  assert.equal(element("forgetStart").hidden, confirmForget);
+  assert.equal(saved.get("manhwa-forge:last-job"), "d9c1f2409aa2");
+  assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
 });
