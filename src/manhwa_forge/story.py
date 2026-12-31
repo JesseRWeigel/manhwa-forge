@@ -87,6 +87,14 @@ Return ONLY valid JSON matching this schema — no preamble, no markdown fences:
 
 PANEL_COUNT_ALLOWANCE = 2
 
+# Ollama normally returns an 8192-token chapter in a single JSON envelope.
+# Cap decoded HTTP body bytes independently of the model's token setting.
+MAX_STORY_RESPONSE_BYTES = 2 * 1024 * 1024
+
+
+class StoryResponseTooLarge(ValueError):
+    """The local story provider exceeded the response byte budget."""
+
 
 def _user_prompt(idea: str, n_panels: int, style_hint: str | None) -> str:
     style_line = f"\nStyle preference: {style_hint}" if style_hint else ""
@@ -129,7 +137,7 @@ class OllamaClient:
 
     def complete(self, system: str, user: str) -> str:
         import requests
-        r = requests.post(
+        with requests.post(
             f"{self.host}/api/chat",
             json={
                 "model": self.model,
@@ -147,9 +155,17 @@ class OllamaClient:
                 },
             },
             timeout=self.timeout,
-        )
-        r.raise_for_status()
-        return r.json()["message"]["content"]
+            stream=True,
+        ) as r:
+            r.raise_for_status()
+            data = bytearray()
+            for chunk in r.iter_content(chunk_size=64 * 1024):
+                if len(data) + len(chunk) > MAX_STORY_RESPONSE_BYTES:
+                    raise StoryResponseTooLarge(
+                        f"Story provider response exceeds the {MAX_STORY_RESPONSE_BYTES:,} byte limit"
+                    )
+                data.extend(chunk)
+        return json.loads(data)["message"]["content"]
 
 
 class AnthropicClient:

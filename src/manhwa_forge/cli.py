@@ -12,6 +12,7 @@ from .layout import ChapterSizeError, MAX_WIDTH
 from .models import ChapterManifest, ChapterScript
 from .pipeline import PanelDirectoryError, check_panel_directory, generate_chapter
 from .render import ErnieClient, InvalidPanelImageError
+from .story import StoryResponseTooLarge
 
 
 def _read_saved_script(script_path: Path) -> tuple[ChapterScript, bytes]:
@@ -52,7 +53,7 @@ def generate(idea: str, panels: int, style: str | None, out_dir: Path, seed: int
         )
     except ChapterSizeError as error:
         raise click.ClickException(f"{error}. Generate a shorter chapter.") from error
-    except PanelDirectoryError as error:
+    except (PanelDirectoryError, StoryResponseTooLarge) as error:
         raise click.ClickException(str(error)) from error
     click.secho(f"\n✓ {manifest.final_chapter_path}", fg="green")
 
