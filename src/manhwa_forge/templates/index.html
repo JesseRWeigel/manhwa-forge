@@ -101,6 +101,7 @@ function makeSlot(i) {
 
 const recoveryIntervalMs = 5000;
 const reconnectGraceMs = 15000;
+const startRequestTimeoutMs = 15000;
 const maxRecoveryRetries = 120;
 const initialStatusRetries = 2;
 const lastJobKey = "manhwa-forge:last-job";
@@ -228,9 +229,20 @@ form.addEventListener("submit", async (e) => {
   }
   const body = {idea: $("idea").value, panels: $("panels").value, style: $("style").value};
   let jobId;
+  let serverRejected = false;
   try {
-    const r = await fetch("/api/generate", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
-    if (!r.ok) throw new Error((await r.json()).error || r.statusText);
+    // The server acknowledges a job before rendering it. Bound that request
+    // separately from the potentially long-running generation itself.
+    const r = await fetch("/api/generate", {
+      method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body),
+      signal: AbortSignal.timeout(startRequestTimeoutMs),
+    });
+    if (!r.ok) {
+      const response = await r.json();
+      serverRejected = typeof response.error === "string" &&
+        [400, 403, 413, 429, 503].includes(r.status);
+      throw new Error(response.error || r.statusText);
+    }
     jobId = (await r.json()).job_id;
     if (!isJobId(jobId)) throw new Error("The server did not return a valid job ID.");
   } catch (err) {
@@ -239,7 +251,10 @@ form.addEventListener("submit", async (e) => {
       if (wasDone) pill.classList.add("ok");
       if (wasError) pill.classList.add("er");
     }
-    errBox.textContent = "Failed to start: " + err.message;
+    // Losing the acknowledgment is not proof that the worker never started.
+    // Keep any previous chapter/job ID and never automatically resubmit.
+    errBox.textContent = serverRejected ? "Failed to start: " + err.message :
+      "Render start not confirmed. It may have started; wait before trying again. " + err.message;
     errBox.classList.add("active"); go.disabled = false; return;
   }
   rememberJob(jobId);
