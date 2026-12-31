@@ -136,6 +136,8 @@ non-browser integrations may omit those headers; these checks are not
 authentication and do not protect against other local programs. Generation
 request bodies (JSON or forms) are limited to 64 KiB, including encoding and
 field overhead; oversized submissions receive HTTP 413 before a job is started.
+The image endpoint serves only chapter and numbered panel PNG paths under the
+job's own directory, not scripts, prompt files or redirected symlink artifacts.
 
 The local server runs one render at a time. A second submission returns HTTP
 429 without starting or queuing a render. Retry after the active render ends.

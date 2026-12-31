@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import sqlite3
 import threading
 import traceback
@@ -192,6 +193,19 @@ def _loopback_host(host: str) -> bool:
         return False
 
 
+def _available_image(root: Path, job_id: str, filename: str) -> bool:
+    """Recognize only real generated image paths, not redirects or other artifacts."""
+    if filename != "chapter.png" and not re.fullmatch(r"panels/panel_[0-9]{2,}\.png", filename):
+        return False
+    image = root / job_id / filename
+    try:
+        # The root is already resolved. Require the expected path itself, so
+        # symlinks on the job directory, panels directory or image are rejected.
+        return image.resolve(strict=True) == image and image.is_file()
+    except (FileNotFoundError, NotADirectoryError, RuntimeError):
+        return False
+
+
 def create_app(out_root: Path | None = None) -> Flask:
     """Flask app factory. `out_root` defaults to ./outputs/web."""
     app = Flask(__name__, template_folder="templates")
@@ -323,7 +337,7 @@ def create_app(out_root: Path | None = None) -> Flask:
         # is cleaned up or moved. Report availability without rewriting history.
         if status == "done":
             try:
-                if not (root / job_id / "chapter.png").is_file():
+                if not _available_image(root, job_id, "chapter.png"):
                     status = "output_missing"
             except OSError:
                 app.logger.exception("Could not check completed chapter availability")
@@ -379,7 +393,16 @@ def create_app(out_root: Path | None = None) -> Flask:
         # The status index stays outside any per-job serving directory.
         if not valid_job_id(job_id):
             return jsonify(error="unknown job_id"), 404
-        return send_from_directory(root / job_id, filename)
+        try:
+            available = _available_image(root, job_id, filename)
+        except OSError:
+            app.logger.exception("Could not check image availability")
+            return jsonify(error="Image unavailable"), 503
+        if not available:
+            return jsonify(error="unknown image"), 404
+        response = send_from_directory(root / job_id, filename, mimetype="image/png")
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     return app
 

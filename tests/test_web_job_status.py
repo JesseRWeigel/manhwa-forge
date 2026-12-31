@@ -329,6 +329,15 @@ def test_completed_status_reports_missing_chapter_without_erasing_completion(tmp
     response = client.get(status)
     assert response.get_json() == {"job_id": job_id, "status": "output_missing"}
     assert response.headers["Cache-Control"] == "no-store"
+    # A redirected chapter is not a usable output, even if the target exists.
+    try:
+        path.symlink_to(moved)
+    except (OSError, NotImplementedError):
+        pass  # Symlink creation may require additional privileges on Windows.
+    else:
+        assert client.get(image).status_code == 404
+        assert client.get(status).get_json()["status"] == "output_missing"
+        path.unlink()
     moved.rename(path)
     assert client.get(status).get_json()["status"] == "done"
     assert client.get(image).data == b"synthetic chapter"
