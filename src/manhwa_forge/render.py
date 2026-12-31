@@ -7,6 +7,11 @@ from pathlib import Path
 import requests
 from PIL import Image
 
+# Normal ERNIE panels are about one megapixel. Leave generous headroom,
+# but bound the remote response and decoded image independently.
+MAX_PANEL_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_PANEL_PIXELS = 16_000_000
+
 
 class InvalidPanelImageError(ValueError):
     """The renderer returned bytes that cannot be decoded as a PNG."""
@@ -38,9 +43,18 @@ class ErnieClient:
             "steps": steps,
             "use_pe": use_pe,
         }
-        r = requests.post(f"{self.host}/generate", json=payload, timeout=300)
-        r.raise_for_status()
-        return r.content
+        # Stream decoded HTTP body bytes: Content-Length can be missing or
+        # describe a compressed transfer rather than the actual PNG bytes.
+        data = bytearray()
+        with requests.post(f"{self.host}/generate", json=payload, timeout=300, stream=True) as r:
+            r.raise_for_status()
+            for chunk in r.iter_content(chunk_size=64 * 1024):
+                if len(data) + len(chunk) > MAX_PANEL_RESPONSE_BYTES:
+                    raise InvalidPanelImageError(
+                        f"Renderer response exceeds the {MAX_PANEL_RESPONSE_BYTES:,} byte limit"
+                    )
+                data.extend(chunk)
+        return bytes(data)
 
     def generate_to_file(self, path: Path, prompt: str, height: int, width: int, **kwargs) -> Path:
         data = self.generate(prompt, height, width, **kwargs)
@@ -48,7 +62,14 @@ class ErnieClient:
         # Never replace a usable panel with bytes the compositor cannot read.
         try:
             with Image.open(BytesIO(data), formats=["PNG"]) as image:
+                width, height = image.size
+                if width * height > MAX_PANEL_PIXELS:
+                    raise InvalidPanelImageError(
+                        f"Renderer panel exceeds the {MAX_PANEL_PIXELS:,} pixel limit"
+                    )
                 image.load()
+        except InvalidPanelImageError:
+            raise
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
             raise InvalidPanelImageError(f"Renderer did not return a valid PNG for {path.name}") from error
         path.write_bytes(data)
