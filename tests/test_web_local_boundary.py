@@ -126,3 +126,41 @@ def test_generation_accepts_request_below_size_limit(offline_app):
     response = app.test_client().post("/api/generate", json={"idea": "x" * (63 * 1024)})
     assert response.status_code == 200
     assert started == [response.get_json()["job_id"]]
+
+
+def test_image_route_serves_only_generated_image_paths(tmp_path):
+    app = web.create_app(tmp_path)
+    client = app.test_client()
+    job_id = "a1b2c3d4e5f6"
+    job = tmp_path / job_id
+    (job / "panels").mkdir(parents=True)
+    for name in ("chapter.png", "panels/panel_01.png", "script.json", "panels/panel_01.prompt.txt", "other.html"):
+        (job / name).write_bytes(b"synthetic artifact")
+    for name in ("script.json", "panels/panel_01.prompt.txt", "other.html"):
+        assert client.get(f"/api/image/{job_id}/{name}").status_code == 404
+    for name in ("chapter.png", "panels/panel_01.png"):
+        response = client.get(f"/api/image/{job_id}/{name}")
+        assert response.status_code == 200
+        assert response.data == b"synthetic artifact"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_image_route_does_not_follow_redirected_artifacts(tmp_path):
+    app = web.create_app(tmp_path)
+    client = app.test_client()
+    job_id = "a1b2c3d4e5f6"
+    job = tmp_path / job_id
+    job.mkdir()
+    outside = tmp_path / "unrelated"
+    outside.mkdir()
+    (outside / "chapter.png").write_bytes(b"synthetic unrelated artifact")
+    (outside / "panel_01.png").write_bytes(b"synthetic panel")
+    try:
+        (job / "chapter.png").symlink_to(outside / "chapter.png")
+        (job / "panels").symlink_to(outside, target_is_directory=True)
+        (tmp_path / "b1b2c3d4e5f6").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not available")
+    assert client.get(f"/api/image/{job_id}/chapter.png").status_code == 404
+    assert client.get(f"/api/image/{job_id}/panels/panel_01.png").status_code == 404
+    assert client.get("/api/image/b1b2c3d4e5f6/chapter.png").status_code == 404
