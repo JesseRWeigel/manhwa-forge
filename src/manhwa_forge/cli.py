@@ -15,10 +15,24 @@ from .render import ErnieClient, InvalidPanelImageError
 from .story import StoryResponseTooLarge
 
 
+# A saved, pretty-printed chapter has more overhead than the provider response.
+MAX_SAVED_SCRIPT_BYTES = 4 * 1024 * 1024
+
+
+def _read_snapshot(path: Path, limit: int) -> bytes:
+    """Read no more than the permitted snapshot plus one sentinel byte."""
+    with path.open("rb") as stream:
+        return stream.read(limit + 1)
+
+
 def _read_saved_script(script_path: Path) -> tuple[ChapterScript, bytes]:
     """Read a saved UTF-8 script and identify malformed input for the caller."""
     try:
-        script_bytes = script_path.read_bytes()
+        script_bytes = _read_snapshot(script_path, MAX_SAVED_SCRIPT_BYTES)
+        if len(script_bytes) > MAX_SAVED_SCRIPT_BYTES:
+            raise click.ClickException(
+                f"Saved script {script_path} exceeds the {MAX_SAVED_SCRIPT_BYTES:,} byte limit"
+            )
         script = ChapterScript.model_validate_json(script_bytes.decode("utf-8"))
     except (OSError, UnicodeError) as error:
         raise click.ClickException(f"Could not read saved script {script_path}: {error}") from error
@@ -171,7 +185,7 @@ def render_script(script_path: Path, out_dir: Path, seed: int) -> None:
                 # In-place renders leave the edited script alone. Do not pair
                 # output rendered from our old snapshot with a newer script.
                 try:
-                    current_script = saved_script.read_bytes()
+                    current_script = _read_snapshot(saved_script, len(script_bytes))
                 except FileNotFoundError:
                     current_script = None
                 if current_script != script_bytes:
@@ -231,7 +245,7 @@ def compose(
                 if script_path.resolve() == output.resolve():
                     raise click.ClickException("Output must not be the saved script")
                 try:
-                    current_script = script_path.read_bytes()
+                    current_script = _read_snapshot(script_path, len(script_bytes))
                 except OSError:
                     current_script = None
                 if current_script != script_bytes:
