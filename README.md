@@ -170,7 +170,9 @@ manhwa-forge generate \
 
 ### Re-render from an existing script
 Cheapest iteration: once you like a `script.json`, tweak prompts/seeds and
-rerun the image step without paying the LLM again.
+rerun the image step without paying the LLM again. Both saved-script CLI
+commands accept UTF-8 scripts up to 4 MiB; split unusually large scripts into
+shorter chapters before rendering or reassembling.
 ```bash
 manhwa-forge render-script \
   --script chapters/ramen-shop/script.json \
