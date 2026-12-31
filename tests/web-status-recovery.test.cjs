@@ -7,7 +7,7 @@ const { runInNewContext } = require("node:vm");
 const template = readFileSync(join(__dirname, "../src/manhwa_forge/templates/index.html"), "utf8");
 const script = template.match(/<script>([\s\S]*?)<\/script>/)[1];
 
-async function launch(status, nextStartError, {streamConstructionFails = false} = {}) {
+async function launch(status, nextStartError, {streamConstructionFails = false, rejectNextStart = false} = {}) {
   const elements = new Map();
   const requests = [];
   const saved = new Map();
@@ -25,6 +25,8 @@ async function launch(status, nextStartError, {streamConstructionFails = false} 
   let stream;
   let starts = 0;
   const startStates = [];
+  const startSignals = [];
+  const timeoutBudgets = [];
   let lookups = 0;
   const waits = [];
   let release;
@@ -54,15 +56,17 @@ async function launch(status, nextStartError, {streamConstructionFails = false} 
     },
     EventSource: FakeEventSource,
     sessionStorage: {setItem: (key, value) => saved.set(key, value)},
-    AbortSignal,
+    AbortSignal: {timeout(ms) { timeoutBudgets.push(ms); return AbortSignal.timeout(ms); }},
     setTimeout(fn, ms) { waits.push(ms); release = fn; return fn; },
     clearTimeout(fn) { if (release === fn) release = undefined; },
-    fetch: async url => {
+    fetch: async (url, options) => {
       requests.push(url);
       if (url === "/api/generate") {
         startStates.push(element("statusPill").textContent);
+        startSignals.push(options?.signal);
+        if (starts === 1 && rejectNextStart) throw new DOMException("Timed out", "TimeoutError");
         if (++starts > 1 && nextStartError) {
-          return {ok: false, json: async () => ({error: nextStartError})};
+          return {ok: false, status: 429, json: async () => ({error: nextStartError})};
         }
         return {ok: true, json: async () => ({job_id: "d9c1f2409aa2"})};
       }
@@ -72,7 +76,7 @@ async function launch(status, nextStartError, {streamConstructionFails = false} 
     },
   });
   await element("f").listeners.submit({preventDefault() {}});
-  return {element, stream, requests, saved, waits, startStates, hasTimer: () => release !== undefined, advance: async () => {
+  return {element, stream, requests, saved, waits, startStates, startSignals, timeoutBudgets, hasTimer: () => release !== undefined, advance: async () => {
     assert.equal(typeof release, "function");
     const ready = release; release = undefined; ready();
     await new Promise(setImmediate);
@@ -232,7 +236,7 @@ test("a rejected new render keeps the preceding chapter available", async () => 
   assert.deepEqual(startStates, ["starting render…", "starting render…"]);
   assert.equal(element("statusPill").textContent, "done");
   assert.equal(element("statusPill").classList.contains("ok"), true);
-  assert.match(element("errBox").textContent, /already running/);
+  assert.match(element("errBox").textContent, /^Failed to start: .*already running/);
   assert.equal(element("go").disabled, false);
 });
 
@@ -556,4 +560,19 @@ test("the first submit immediately reports that the render is starting", async (
   assert.deepEqual(startStates, ["starting render…"]);
   assert.equal(element("statusPill").textContent, "rendering…");
   assert.equal(element("scriptCard").style.display, "none");
+});
+
+test("an unacknowledged render start is bounded and preserves the prior chapter", async () => {
+  const {element, stream, requests, saved, startSignals, timeoutBudgets} = await launch("done", null, {rejectNextStart: true});
+  stream.listeners.done({data: '{"url":"/api/image/previous/chapter.png"}'});
+  await element("f").listeners.submit({preventDefault() {}});
+  assert.equal(startSignals.length, 2);
+  assert.deepEqual(timeoutBudgets, [15000, 15000]);
+  assert.ok(startSignals.every(signal => signal instanceof AbortSignal));
+  assert.equal(element("go").disabled, false);
+  assert.equal(element("finalLink").href, "/api/image/previous/chapter.png");
+  assert.equal(element("finalBox").classList.contains("active"), true);
+  assert.match(element("errBox").textContent, /may have started/i);
+  assert.deepEqual(requests, ["/api/generate", "/api/generate"]);
+  assert.equal(saved.get("manhwa-forge:last-job"), "d9c1f2409aa2");
 });
