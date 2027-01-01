@@ -54,6 +54,12 @@ def _check_source_budget(source: Image.Image, path: Path) -> None:
         )
 
 
+def _check_output_is_not_panel(panel_paths: list[Path], out_path: Path) -> None:
+    destination = out_path.resolve()
+    if any(panel.resolve() == destination for panel in panel_paths):
+        raise ValueError("Output must not be one of the input panels")
+
+
 def compose_webtoon(
     panel_paths: list[Path],
     out_path: Path,
@@ -67,6 +73,8 @@ def compose_webtoon(
     """Stack panels vertically into one tall chapter image."""
     if not panel_paths:
         raise ValueError("no panels to compose")
+
+    _check_output_is_not_panel(panel_paths, out_path)
 
     # Read only headers to size the canvas. Keeping all decoded panels (and
     # their resized copies) alongside the canvas is costly for long chapters.
@@ -141,6 +149,7 @@ def compose_webtoon(
                     raise _panel_changed(path)
             if before_publish is not None:
                 before_publish()
+            _check_output_is_not_panel(panel_paths, out_path)
 
         _save_chapter(canvas, out_path, check_inputs)
     return out_path

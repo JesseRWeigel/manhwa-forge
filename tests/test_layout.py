@@ -97,3 +97,22 @@ def test_webtoon_failed_encode_does_not_replace_existing_chapter(tmp_path, monke
     assert output.read_bytes() == previous
     assert not failed_output.exists()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["chapter.png", "panel.png"]
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_webtoon_never_overwrites_an_input_panel(tmp_path, symlink):
+    panel = tmp_path / "panel.png"
+    Image.new("RGB", (8, 4), (255, 0, 0)).save(panel)
+    previous = panel.read_bytes()
+    output = panel
+    if symlink:
+        output = tmp_path / "chapter.png"
+        # An input symlink to the requested output is particularly dangerous:
+        # replacing the output changes the original panel behind the link.
+        panel.rename(output)
+        panel.symlink_to(output)
+
+    with pytest.raises(ValueError, match="Output must not be one of the input panels"):
+        compose_webtoon([panel], output)
+    assert panel.read_bytes() == previous
+    assert output.read_bytes() == previous
