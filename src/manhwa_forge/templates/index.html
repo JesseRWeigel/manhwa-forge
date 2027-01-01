@@ -406,6 +406,23 @@ async function restoreLastJob() {
     forgetStart.hidden = false;
     progress.classList.add("active");
     showDisconnected(pending, "Render start is unconfirmed. Check render status before retrying with the same ID.");
+    // The lost acknowledgement did not invalidate the previously accepted
+    // chapter. Restore its link when still available, without replacing the
+    // disconnected status or auto-starting/recovering the pending render.
+    const previous = restoreJobId();
+    if (previous && previous !== pending) {
+      go.disabled = checkStatus.disabled = true;
+      try {
+        if (await jobStatus(previous) === "done") {
+          finalLink.href = chapterUrl(previous);
+          finalBox.classList.add("active");
+        }
+      } catch (_) {
+        // An unavailable status is not evidence the old chapter is gone.
+      } finally {
+        go.disabled = checkStatus.disabled = false;
+      }
+    }
     return;
   }
   const id = restoreJobId();
