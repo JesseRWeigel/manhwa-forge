@@ -125,7 +125,10 @@ def _run_job(job: Job, out_root: Path) -> None:
     job_dir = out_root / job.id
     panels_dir = job_dir / "panels"
     try:
-        panels_dir.mkdir(parents=True, exist_ok=True)
+        # The directory itself must be new. An earlier existence check cannot
+        # protect a chapter restored between reservation and worker startup.
+        job_dir.mkdir(exist_ok=False)
+        panels_dir.mkdir()
         job.set_status("running")
         ernie = ErnieClient()
         if not wait_for_server(ernie, timeout_s=10):
@@ -279,20 +282,23 @@ def create_app(out_root: Path | None = None) -> Flask:
         if requested_id is not None:
             if not isinstance(requested_id, str) or not valid_job_id(requested_id):
                 return jsonify(error="job_id must be a 12-character lowercase hexadecimal ID"), 400
-            try:
-                if (status_store.read(requested_id) is not None
-                        or (root / requested_id).exists()
-                        or (root / requested_id).is_symlink()):
-                    return jsonify(error="Job ID already exists", job_id=requested_id), 409
-            except (sqlite3.Error, OSError):
-                return jsonify(error="Job ID could not be checked; no worker was started"), 503
+        # Guard server-generated IDs too: a restored output may not have a
+        # durable index record, or the index may already contain the ID.
+        job_id = requested_id or uuid.uuid4().hex[:12]
+        try:
+            if (status_store.read(job_id) is not None
+                    or (root / job_id).exists()
+                    or (root / job_id).is_symlink()):
+                return jsonify(error="Job ID already exists", job_id=job_id), 409
+        except (sqlite3.Error, OSError):
+            return jsonify(error="Job ID could not be checked; no worker was started"), 503
 
         if not render_slot.acquire(blocking=False):
             return jsonify(error="A render is already running. Try again when it finishes."), 429
 
         launched = False
         try:
-            job = Job(id=requested_id or uuid.uuid4().hex[:12], idea=idea, n_panels=n_panels, style_hint=style_hint)
+            job = Job(id=job_id, idea=idea, n_panels=n_panels, style_hint=style_hint)
             try:
                 status_store.reserve(job.id)
             except sqlite3.Error:

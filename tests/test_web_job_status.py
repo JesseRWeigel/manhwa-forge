@@ -384,3 +384,66 @@ def test_client_job_id_does_not_overwrite_unindexed_output(tmp_path):
     assert client.post("/api/generate", json={"idea": "synthetic", "job_id": known}).status_code == 409
     assert not starts
     assert (folder / "chapter.png").read_bytes() == b"old chapter"
+
+
+def test_server_generated_job_id_cannot_claim_unindexed_output(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    app = web.create_app(tmp_path)
+    known = "123456abcdef"
+    folder = tmp_path / known
+    folder.mkdir()
+    (folder / "chapter.png").write_bytes(b"old chapter")
+    monkeypatch.setattr(web.uuid, "uuid4", lambda: SimpleNamespace(hex=known + "0" * 20))
+    starts = []
+    app.config["RUN_JOB"] = lambda *args: starts.append(True)
+
+    response = app.test_client().post("/api/generate", json={"idea": "new chapter"})
+    assert response.status_code == 409
+    assert not starts
+    with sqlite3.connect(tmp_path / ".web-job-status.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM jobs").fetchone() == (0,)
+    assert (folder / "chapter.png").read_bytes() == b"old chapter"
+
+
+def test_worker_refuses_directory_created_after_reservation(tmp_path, monkeypatch):
+    app = web.create_app(tmp_path)
+    started = threading.Event()
+    known = "fedcba654321"
+    providers = []
+    from types import SimpleNamespace
+
+    def renderer():
+        providers.append(True)
+        return SimpleNamespace(generate_to_file=lambda path, **kwargs: path.write_bytes(b"new panel"))
+
+    script = SimpleNamespace(
+        title="New chapter", synopsis="Synthetic", style="ink",
+        panels=[SimpleNamespace(idx=0, framing="wide", dialogue=None, caption=None)],
+        model_dump_json=lambda **kwargs: "{}",
+    )
+    monkeypatch.setattr(web, "ErnieClient", renderer)
+    monkeypatch.setattr(web, "wait_for_server", lambda *args, **kwargs: True)
+    monkeypatch.setattr(web, "generate_script", lambda *args: script)
+    monkeypatch.setattr(web, "build_panel_prompt", lambda *args: "synthetic")
+    monkeypatch.setattr(web, "compose_webtoon", lambda panels, path, **kwargs: path.write_bytes(b"new chapter"))
+
+    def worker(job, root):
+        # A folder restored while the start request was being processed.
+        folder = root / job.id
+        folder.mkdir()
+        (folder / "chapter.png").write_bytes(b"restored chapter")
+        web._run_job(job, root)
+        started.set()
+
+    app.config["RUN_JOB"] = worker
+    client = app.test_client()
+    response = client.post("/api/generate", json={"idea": "new chapter", "job_id": known})
+    assert response.status_code == 200
+    assert started.wait(1)
+    assert providers == []
+    assert client.get(f"/api/jobs/{known}").get_json()["status"] == "error"
+    assert b"event: error" in client.get(f"/api/stream/{known}").data
+    folder = tmp_path / known
+    assert (folder / "chapter.png").read_bytes() == b"restored chapter"
+    assert list(folder.iterdir()) == [folder / "chapter.png"]
