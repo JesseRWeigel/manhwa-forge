@@ -14,7 +14,7 @@ MAX_PANEL_PIXELS = 16_000_000
 
 
 class InvalidPanelImageError(ValueError):
-    """The renderer returned bytes that cannot be decoded as a PNG."""
+    """The renderer returned bytes that cannot be decoded as a still PNG."""
 
 
 class ErnieClient:
@@ -62,6 +62,13 @@ class ErnieClient:
         # Never replace a usable panel with bytes the compositor cannot read.
         try:
             with Image.open(BytesIO(data), formats=["PNG"]) as image:
+                # The compositor accepts only still images. Reject an animated
+                # response here, before writing the panel, streaming its preview
+                # to the browser, or requesting any remaining panels.
+                if getattr(image, "is_animated", False):
+                    raise InvalidPanelImageError(
+                        f"Renderer did not return a still PNG for {path.name}"
+                    )
                 width, height = image.size
                 if width * height > MAX_PANEL_PIXELS:
                     raise InvalidPanelImageError(
