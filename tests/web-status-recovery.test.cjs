@@ -607,8 +607,12 @@ test("lost start acknowledgment can be recovered by the browser-selected ID with
 test("refresh retains uncertain job ID and checks it without another generation", async () => {
   const page = await restoredPage("done", "d9c1f2409aa2", "010203040506");
   assert.equal(page.element("checkStatus").hidden, false);
+  assert.equal(page.element("finalBox").classList.contains("active"), true);
+  assert.equal(page.element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+  assert.equal(page.element("statusPill").textContent, "disconnected");
+  assert.match(page.element("errBox").textContent, /unconfirmed/);
   await page.element("checkStatus").listeners.click();
-  assert.deepEqual(page.requests, ["/api/jobs/010203040506"]);
+  assert.deepEqual(page.requests, ["/api/jobs/d9c1f2409aa2", "/api/jobs/010203040506"]);
   assert.equal(page.element("finalLink").href, "/api/image/010203040506/chapter.png");
 });
 
@@ -656,4 +660,21 @@ for (const confirmForget of [false, true]) test(`forgetting an unconfirmed rende
   assert.equal(element("forgetStart").hidden, confirmForget);
   assert.equal(saved.get("manhwa-forge:last-job"), "d9c1f2409aa2");
   assert.equal(element("finalLink").href, "/api/image/d9c1f2409aa2/chapter.png");
+});
+
+for (const status of ["missing", "output_missing", "running", "unreachable"]) test(`refresh with pending render does not offer an unverified prior chapter (${status})`, async () => {
+  const page = await restoredPage(status, "d9c1f2409aa2", "010203040506");
+  assert.deepEqual(page.requests, ["/api/jobs/d9c1f2409aa2"]);
+  assert.equal(page.element("finalBox").classList.contains("active"), false);
+  assert.equal(page.element("go").disabled, false);
+  assert.equal(page.element("checkStatus").hidden, false);
+  assert.equal(page.element("statusPill").textContent, "disconnected");
+  assert.equal(page.stored, "d9c1f2409aa2");
+});
+
+test("refresh does not treat an unconfirmed ID as a separate previous chapter", async () => {
+  const page = await restoredPage("done", "010203040506", "010203040506");
+  assert.deepEqual(page.requests, []);
+  assert.equal(page.element("finalBox").classList.contains("active"), false);
+  assert.equal(page.element("checkStatus").hidden, false);
 });
